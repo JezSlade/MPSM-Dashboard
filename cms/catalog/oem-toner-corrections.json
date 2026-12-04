@@ -1,0 +1,76 @@
+{
+  "_meta": {
+    "schemaVersion": 1,
+    "verifiedDate": "2026-11-30",
+    "scope": "Corrections to generated catalog rows independently verified against manufacturer and secondary compatibility sources."
+  },
+  "brands": {
+    "HP": {
+      "aliases": {
+        "COLORLASERJETCP4520SERIES": "CP4520",
+        "CP4520": "CP4520",
+        "CP4525N": "CP4520",
+        "CP4525DN": "CP4520",
+        "CP4525XH": "CP4520",
+        "COLORLASERJETMFPM476DN": "M476",
+        "COLORLASERJETPROMFPM476DN": "M476",
+        "M476DN": "M476",
+        "M476DW": "M476",
+        "M476NW": "M476",
+        "M401DN": "M401",
+        "M401DNE": "M401",
+        "M401DW": "M401",
+        "M401N": "M401",
+        "LASERJETP3010SERIES": "P3010",
+        "P3010": "P3010",
+        "P3015": "P3010",
+        "P3015D": "P3010",
+        "P3015DN": "P3010",
+        "P3015N": "P3010",
+        "P3015X": "P3010"
+      },
+      "models": {
+        "CP4520": [
+          {"color":"Black","partNumber":"CE260A","tonerName":"HP 647A Black Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/it-it/document/c01910018?fallbackLocale=us-en&validated=true | https://www.precisionroller.com/toner-cartridges-for-hp-color-laserjet-enterprise-cp4525dn/products.html","sourceModel":"Color LaserJet CP4520 series"},
+          {"color":"Black","partNumber":"CE260X","tonerName":"HP 649X High Yield Black Original LaserJet Toner Cartridge","yield":"High","region":"US / North America","sourceUrl":"https://support.hp.com/it-it/document/c01910018?fallbackLocale=us-en&validated=true | https://www.precisionroller.com/toner-cartridges-for-hp-color-laserjet-enterprise-cp4525dn/products.html","sourceModel":"Color LaserJet CP4520 series"},
+          {"color":"Cyan","partNumber":"CE261A","tonerName":"HP 648A Cyan Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/it-it/document/c01910018?fallbackLocale=us-en&validated=true | https://www.precisionroller.com/toner-cartridges-for-hp-color-laserjet-enterprise-cp4525dn/products.html","sourceModel":"Color LaserJet CP4520 series"},
+          {"color":"Magenta","partNumber":"CE263A","tonerName":"HP 648A Magenta Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/it-it/document/c01910018?fallbackLocale=us-en&validated=true | https://www.precisionroller.com/toner-cartridges-for-hp-color-laserjet-enterprise-cp4525dn/products.html","sourceModel":"Color LaserJet CP4520 series"},
+          {"color":"Yellow","partNumber":"CE262A","tonerName":"HP 648A Yellow Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/it-it/document/c01910018?fallbackLocale=us-en&validated=true | https://www.precisionroller.com/toner-cartridges-for-hp-color-laserjet-enterprise-cp4525dn/products.html","sourceModel":"Color LaserJet CP4520 series"}
+        ],
+        "M476": [
+          {"color":"Black","partNumber":"CF380A","tonerName":"HP 312A Black Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/ca-en/document/c04158992 | https://www.farbtoner.shop/en/Printer-Models-Accessories/HP-Printers-Find-Compatible-Supplies-for-Your-Model/HP-Laser-Printers-Compatible-Accessories-for-Your-Model/Accessories-for-HP-Color-LaserJet-Pro-MFP-M476-Toner-Spare-Parts%3A%3A%3A1160_1419_2958_1121.html","sourceModel":"Color LaserJet Pro MFP M476"},
+          {"color":"Black","partNumber":"CF380X","tonerName":"HP 312X High Yield Black Original LaserJet Toner Cartridge","yield":"High","region":"US / North America","sourceUrl":"https://support.hp.com/ca-en/document/c04158992 | https://www.farbtoner.shop/en/Printer-Models-Accessories/HP-Printers-Find-Compatible-Supplies-for-Your-Model/HP-Laser-Printers-Compatible-Accessories-for-Your-Model/Accessories-for-HP-Color-LaserJet-Pro-MFP-M476-Toner-Spare-Parts%3A%3A%3A1160_1419_2958_1121.html","sourceModel":"Color LaserJet Pro MFP M476"},
+          {"color":"Cyan","partNumber":"CF381A","tonerName":"HP 312A Cyan Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/ca-en/document/c04158992 | https://www.farbtoner.shop/en/Printer-Models-Accessories/HP-Printers-Find-Compatible-Supplies-for-Your-Model/HP-Laser-Printers-Compatible-Accessories-for-Your-Model/Accessories-for-HP-Color-LaserJet-Pro-MFP-M476-Toner-Spare-Parts%3A%3A%3A1160_1419_2958_1121.html","sourceModel":"Color LaserJet Pro MFP M476"},
+          {"color":"Magenta","partNumber":"CF383A","tonerName":"HP 312A Magenta Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/ca-en/document/c04158992 | https://www.farbtoner.shop/en/Printer-Models-Accessories/HP-Printers-Find-Compatible-Supplies-for-Your-Model/HP-Laser-Printers-Compatible-Accessories-for-Your-Model/Accessories-for-HP-Color-LaserJet-Pro-MFP-M476-Toner-Spare-Parts%3A%3A%3A1160_1419_2958_1121.html","sourceModel":"Color LaserJet Pro MFP M476"},
+          {"color":"Yellow","partNumber":"CF382A","tonerName":"HP 312A Yellow Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/ca-en/document/c04158992 | https://www.farbtoner.shop/en/Printer-Models-Accessories/HP-Printers-Find-Compatible-Supplies-for-Your-Model/HP-Laser-Printers-Compatible-Accessories-for-Your-Model/Accessories-for-HP-Color-LaserJet-Pro-MFP-M476-Toner-Spare-Parts%3A%3A%3A1160_1419_2958_1121.html","sourceModel":"Color LaserJet Pro MFP M476"}
+        ],
+        "M401": [
+          {"color":"Black","partNumber":"CF280A","tonerName":"HP 80A Black Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/us-en/document/c04587689 | https://www.precisionroller.com/toner-cartridges-for-hp-laserjet-pro-400-m401n/products.html","sourceModel":"LaserJet Pro 400 M401"},
+          {"color":"Black","partNumber":"CF280X","tonerName":"HP 80X High Yield Black Original LaserJet Toner Cartridge","yield":"High","region":"US / North America","sourceUrl":"https://support.hp.com/us-en/document/c04587689 | https://www.precisionroller.com/toner-cartridges-for-hp-laserjet-pro-400-m401n/products.html","sourceModel":"LaserJet Pro 400 M401"}
+        ],
+        "P3010": [
+          {"color":"Black","partNumber":"CE255A","tonerName":"HP 55A Black Original LaserJet Toner Cartridge","yield":"Standard","region":"US / North America","sourceUrl":"https://support.hp.com/id-en/document/c01779046 | https://www.precisionroller.com/toner-cartridges-for-hp-laserjet-enterprise-p3015/products.html","sourceModel":"LaserJet P3010 series"},
+          {"color":"Black","partNumber":"CE255X","tonerName":"HP 55X High Yield Black Original LaserJet Toner Cartridge","yield":"High","region":"US / North America","sourceUrl":"https://support.hp.com/id-en/document/c01779046 | https://www.precisionroller.com/toner-cartridges-for-hp-laserjet-enterprise-p3015/products.html","sourceModel":"LaserJet P3010 series"}
+        ]
+      }
+    },
+    "Ricoh": {
+      "aliases": {
+        "RICOHMPC401": "MPC401",
+        "MPC401": "MPC401",
+        "C401": "MPC401"
+      },
+      "models": {
+        "MPC401": [
+          {"color":"Black","partNumber":"842473","tonerName":"Ricoh MP C401 Black Print Cartridge","yield":"8,300 pages","region":"US","sourceUrl":"https://www.ricoh-usa.com/en/products/pd/supplies/ink-and-toner/toner/mp-c400-c240-ld140c-black-print-cartridge | https://www.gmsupplies.com/products/Ricoh/mp-c-series/ricoh-mpc401/toner-cartridges","sourceModel":"MP C401"},
+          {"color":"Cyan","partNumber":"842474","tonerName":"Ricoh MP C401 Cyan Print Cartridge","yield":"10,000 pages","region":"US","sourceUrl":"https://www.gmsupplies.com/products/Ricoh/mp-c-series/ricoh-mpc401/toner-cartridges | https://www.precisionroller.com/toner-cartridges-for-ricoh-mp-c401/products.html","sourceModel":"MP C401"},
+          {"color":"Magenta","partNumber":"842475","tonerName":"Ricoh MP C401 Magenta Print Cartridge","yield":"10,000 pages","region":"US","sourceUrl":"https://www.gmsupplies.com/products/Ricoh/mp-c-series/ricoh-mpc401/toner-cartridges | https://www.precisionroller.com/toner-cartridges-for-ricoh-mp-c401/products.html","sourceModel":"MP C401"},
+          {"color":"Yellow","partNumber":"842476","tonerName":"Ricoh MP C401 Yellow Print Cartridge","yield":"10,000 pages","region":"US","sourceUrl":"https://www.gmsupplies.com/products/Ricoh/mp-c-series/ricoh-mpc401/toner-cartridges | https://www.precisionroller.com/toner-cartridges-for-ricoh-mp-c401/products.html","sourceModel":"MP C401"}
+        ]
+      }
+    }
+  },
+  "_changelog": [
+    "2026-11-30 Codex: Added independently verified exact corrections for active-fleet catalog gaps and contaminated model aliases."
+  ]
+}

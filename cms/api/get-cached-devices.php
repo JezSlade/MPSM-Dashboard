@@ -21,12 +21,16 @@ ini_set('memory_limit', '256M');
 
 try {
     $pdo = getDatabase();
+    requireSelectedDealerDatabaseCache($pdo);
     $prefix = DB_PREFIX;
     $customerCode = isset($_GET['customerCode']) ? trim((string)$_GET['customerCode']) : '';
     $allCustomers = isset($_GET['allCustomers']) && in_array(strtolower((string)$_GET['allCustomers']), ['1', 'true', 'yes'], true);
     $includeUninstalled = isset($_GET['includeUninstalled']) && in_array(strtolower((string)$_GET['includeUninstalled']), ['1', 'true', 'yes'], true);
     if ($allCustomers || strtolower($customerCode) === 'all') {
         $customerCode = '';
+    }
+    if ($customerCode !== '') {
+        requireSelectedDealerCustomer($customerCode);
     }
     $installedPredicate = "
         is_uninstalled = 0
@@ -162,3 +166,9 @@ try {
     error_log("[ERROR] get-cached-devices.php: " . $e->getMessage());
     jsonError("Failed to fetch cached devices: " . $e->getMessage());
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Refused SQL device-cache reads unless the cache is owned exclusively by the selected dealer.
+*/

@@ -699,10 +699,6 @@ async function fetchJson(url, options = {}) {
         credentials: 'same-origin'
     });
 
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-    }
-
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
     const rawBody = await response.text();
     if (!contentType.includes('application/json')) {
@@ -718,8 +714,8 @@ async function fetchJson(url, options = {}) {
         throw new Error(`Invalid JSON from ${url}: ${snippet}`);
     }
 
-    if (data.success === false) {
-        throw new Error(data.error || 'Request failed');
+    if (!response.ok || data.success === false) {
+        throw new Error(data.error || `Request failed (HTTP ${response.status})`);
     }
 
     return data;
@@ -748,6 +744,10 @@ function toggleTheme() {
 function renderSalesInsights() {
     const container = document.getElementById('sales-insights');
     if (!container) return;
+    if (!dealerState.widgets.usage.ok) {
+        showError('sales-insights', dealerState.widgets.usage.error);
+        return;
+    }
 
     const usage = dealerState.usage || {};
     const machine = usage.machineMetrics || {};
@@ -870,3 +870,10 @@ function logout() {
             });
     }
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Displayed unavailable dealer usage as a source error instead of zero metrics.
+- Displayed the server's report errors on the affected widget.
+*/

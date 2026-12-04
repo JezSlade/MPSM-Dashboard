@@ -25,9 +25,12 @@ $pageNumber = isset($_GET['pageNumber']) ? (int)$_GET['pageNumber'] : 1;
 $pageRows = isset($_GET['pageRows']) ? (int)$_GET['pageRows'] : 500;
 $sortColumn = $_GET['sortColumn'] ?? 'InitialDate';
 $sortOrder = $_GET['sortOrder'] ?? 'Desc';
-
 try {
+    if ($customerCode) {
+        requireSelectedDealerCustomer((string)$customerCode);
+    }
     $pdo = getDatabase();
+    requireSelectedDealerDatabaseCache($pdo);
     $prefix = DB_PREFIX;
 
     // Check if cache tables exist
@@ -61,17 +64,15 @@ try {
 
     // Build query to fetch devices with alerts
     $sql = "
-        SELECT
-            drilldown_data,
-            serial_number,
-            cached_at
-        FROM {$prefix}cache_device_drilldown
-        WHERE has_alerts = 1
+        SELECT dd.drilldown_data, dd.serial_number, dd.cached_at
+        FROM {$prefix}cache_device_drilldown dd
+        INNER JOIN {$prefix}cache_devices d ON d.serial_number = dd.serial_number
+        WHERE dd.has_alerts = 1
     ";
 
     // Add customer filter if specified
     if ($customerCode) {
-        $sql .= " AND JSON_EXTRACT(drilldown_data, '$.CustomerCode') = :customerCode";
+        $sql .= " AND d.customer_code = :customerCode";
     }
 
     $stmt = $pdo->prepare($sql);
@@ -142,3 +143,9 @@ try {
     error_log("[ERROR] get-supply-alerts-cached.php: " . $e->getMessage());
     jsonError("Failed to fetch cached supply alerts: " . $e->getMessage());
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Refused supply-alert cache reads unless the device cache belongs to the selected dealer.
+*/

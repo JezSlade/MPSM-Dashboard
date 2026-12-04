@@ -1,9 +1,8 @@
 const MobileApp = (() => {
     const config = window.MPSM_MOBILE_CONFIG || {};
     const state = {
-        alerts: [],
         searchResults: [],
-        activeSection: 'alerts',
+        activeSection: 'lookup',
         lastQuery: '',
         customers: [],
         customerSearchTimeout: null,
@@ -20,7 +19,6 @@ const MobileApp = (() => {
         }
     };
 
-    let alertInterval = null;
     let searchTimeout = null;
     let lifecycleSnapshot = null;
 
@@ -86,53 +84,6 @@ const MobileApp = (() => {
         if (target === 'lifecycle') {
             loadLifecycle().catch(() => {});
         }
-    };
-
-    const renderAlerts = (list) => {
-        const container = document.getElementById('mobile-alert-list');
-        const countEl = document.getElementById('mobile-alert-count');
-        countEl.textContent = list.length;
-
-        if (!list.length) {
-            container.innerHTML = `
-                <div class="empty-state">
-                    <i class="fas fa-check-circle"></i>
-                    <p>No active alerts</p>
-                </div>
-            `;
-            return;
-        }
-
-        container.innerHTML = list.map(item => {
-            const severity = (item.severity || 'info').toLowerCase();
-            const customer = item.customer_code || config.customerCode || '—';
-            const device = item.device_serial || 'Device';
-            const alert = item.alert_code || item.title || 'Alert';
-            const created = item.created_at_ny || item.created_at || '';
-
-            return `
-                <article class="alert-card">
-                    <div class="alert-header">
-                        <div class="alert-title">${escapeHtml(item.title || alert)}</div>
-                        <span class="badge ${severity}">${severity}</span>
-                    </div>
-                    <div class="alert-meta">
-                        <span><i class="fas fa-print"></i> ${escapeHtml(device)}</span>
-                        <span><i class="fas fa-user"></i> ${escapeHtml(customer)}</span>
-                        ${created ? `<span><i class="fas fa-clock"></i> ${escapeHtml(created)}</span>` : ''}
-                    </div>
-                    ${item.message ? `<div class="alert-message">${escapeHtml(item.message)}</div>` : ''}
-                </article>
-            `;
-        }).join('');
-    };
-
-    const loadAlerts = async () => {
-        const customerParam = config.customerCode ? `&customerCode=${encodeURIComponent(config.customerCode)}` : '';
-        const data = await fetchJson(`api/command-center.php?action=get_notifications&status=active&limit=50${customerParam}`);
-        const alerts = Array.isArray(data.notifications) ? data.notifications : [];
-        state.alerts = alerts;
-        renderAlerts(alerts);
     };
 
     const updateLifecycleMeta = () => {
@@ -889,7 +840,6 @@ const MobileApp = (() => {
             await savePreference('customerName', config.customerName);
         }
 
-        await loadAlerts().catch(() => {});
         if (state.lastQuery && state.lastQuery.length >= 2) {
             searchDevices(state.lastQuery).catch(() => {});
         }
@@ -970,24 +920,6 @@ const MobileApp = (() => {
         }
 
         loadCustomers().catch(() => {});
-    };
-
-    const bindAlerts = () => {
-        const refreshBtn = document.getElementById('mobile-alert-refresh');
-        if (refreshBtn) {
-            refreshBtn.addEventListener('click', () => {
-                loadAlerts().catch(() => {});
-            });
-        }
-
-        if (alertInterval) {
-            clearInterval(alertInterval);
-        }
-        alertInterval = setInterval(() => {
-            if (state.activeSection === 'alerts') {
-                loadAlerts().catch(() => {});
-            }
-        }, 30000);
     };
 
     const bindLifecycle = () => {
@@ -1136,10 +1068,11 @@ const MobileApp = (() => {
         const logoutBtn = document.getElementById('mobile-logout');
 
         refreshBtn?.addEventListener('click', () => {
-            Promise.all([
-                loadAlerts(),
-                state.lastQuery && state.lastQuery.length >= 2 ? searchDevices(state.lastQuery) : Promise.resolve()
-            ]).catch(() => {});
+            if (state.activeSection === 'lifecycle') {
+                loadLifecycle().catch(() => {});
+            } else if (state.lastQuery.length >= 2) {
+                searchDevices(state.lastQuery).catch(() => {});
+            }
         });
 
         logoutBtn?.addEventListener('click', async () => {
@@ -1156,11 +1089,9 @@ const MobileApp = (() => {
         bindNav();
         bindSearch();
         bindCustomerSwitch();
-        bindAlerts();
         bindLifecycle();
         bindModal();
         bindHeaderActions();
-        loadAlerts().catch(() => {});
     };
 
     return { init };
@@ -1186,4 +1117,6 @@ CHANGELOG
 - Aligned mobile fetches with dashboard by sending credentials and guarding against HTML responses to prevent “Unexpected token '<'” search errors.
 2025-11-29 Codex
 - Added mobile lifecycle section with filters, pagination, create/update sheets, and delete actions mirroring desktop CRUD fields (IP, location, asset, contact, note, description).
+2026-12-03 Codex
+- Removed the separate mobile alert feed and retained lookup and lifecycle refresh.
 */

@@ -1,0 +1,226 @@
+.mpsm-shell-header,
+.mpsm-shell-menu {
+    --mpsm-shell-bg: #ffffff;
+    --mpsm-shell-subtle: #f5f7fa;
+    --mpsm-shell-text: #2c3e50;
+    --mpsm-shell-muted: #667788;
+    --mpsm-shell-border: #dce1e6;
+    --mpsm-shell-accent: #1aa9bf;
+    --mpsm-shell-accent-soft: rgba(26, 169, 191, 0.12);
+    --mpsm-shell-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+    color: var(--mpsm-shell-text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+[data-theme="dark"] .mpsm-shell-header,
+[data-theme="dark"] .mpsm-shell-menu {
+    --mpsm-shell-bg: #141b25;
+    --mpsm-shell-subtle: #1d2734;
+    --mpsm-shell-text: #f1f6fb;
+    --mpsm-shell-muted: #b5c0d0;
+    --mpsm-shell-border: #2f3c4e;
+    --mpsm-shell-accent: #35c2d6;
+    --mpsm-shell-accent-soft: rgba(53, 194, 214, 0.14);
+    --mpsm-shell-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.mpsm-shell-container {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 1400px;
+    margin-inline: auto;
+    padding-inline: 1rem;
+}
+
+.mpsm-shell-header {
+    position: relative;
+    z-index: 50;
+    background: var(--mpsm-shell-bg);
+    border-bottom: 1px solid var(--mpsm-shell-border);
+    box-shadow: var(--mpsm-shell-shadow);
+}
+
+.mpsm-shell-header__inner {
+    min-height: 64px;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.mpsm-shell-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    color: var(--mpsm-shell-text);
+    text-decoration: none;
+    font-weight: 750;
+    letter-spacing: 0.02em;
+}
+
+.mpsm-shell-brand__icon {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    color: #062b31;
+    background: var(--mpsm-shell-accent);
+    border-radius: 9px;
+}
+
+.mpsm-shell-page-title {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--mpsm-shell-text);
+    font-size: 1.05rem;
+    font-weight: 650;
+}
+
+.mpsm-shell-page-title i {
+    color: var(--mpsm-shell-accent);
+}
+
+.mpsm-shell-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.mpsm-shell-dealer {
+    max-width: 15rem;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.35rem 0.65rem;
+    color: var(--mpsm-shell-muted);
+    background: var(--mpsm-shell-subtle);
+    border: 1px solid var(--mpsm-shell-border);
+    border-radius: 999px;
+    font-size: 0.78rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mpsm-shell-dealer i {
+    color: var(--mpsm-shell-accent);
+}
+
+.mpsm-shell-icon-button {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
+    color: var(--mpsm-shell-text);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    cursor: pointer;
+}
+
+.mpsm-shell-icon-button:hover,
+.mpsm-shell-icon-button:focus-visible {
+    color: var(--mpsm-shell-accent);
+    background: var(--mpsm-shell-accent-soft);
+    border-color: var(--mpsm-shell-border);
+    outline: none;
+}
+
+.mpsm-shell-menu {
+    position: relative;
+    z-index: 40;
+    background: var(--mpsm-shell-subtle);
+    border-bottom: 1px solid var(--mpsm-shell-border);
+}
+
+.mpsm-shell-menu__inner {
+    display: flex;
+    align-items: stretch;
+    gap: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.mpsm-shell-menu__inner::-webkit-scrollbar {
+    display: none;
+}
+
+.mpsm-shell-menu__link {
+    position: relative;
+    min-height: 46px;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.65rem 0.85rem;
+    color: var(--mpsm-shell-muted);
+    border-bottom: 3px solid transparent;
+    text-decoration: none;
+    font-size: 0.88rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.mpsm-shell-menu__link:hover,
+.mpsm-shell-menu__link:focus-visible,
+.mpsm-shell-menu__link.is-active {
+    color: var(--mpsm-shell-accent);
+    background: var(--mpsm-shell-accent-soft);
+    outline: none;
+}
+
+.mpsm-shell-menu__link.is-active {
+    border-bottom-color: var(--mpsm-shell-accent);
+}
+
+@media (max-width: 680px) {
+    .mpsm-shell-header__inner {
+        min-height: 58px;
+        gap: 0.65rem;
+    }
+
+    .mpsm-shell-brand__name,
+    .mpsm-shell-dealer span {
+        display: none;
+    }
+
+    .mpsm-shell-page-title {
+        font-size: 0.98rem;
+    }
+
+    .mpsm-shell-dealer {
+        width: 38px;
+        padding: 0;
+        justify-content: center;
+    }
+
+    .mpsm-shell-menu__inner {
+        padding-inline: 0.35rem;
+    }
+
+    .mpsm-shell-menu__link {
+        flex: 1 0 auto;
+        justify-content: center;
+        padding-inline: 0.65rem;
+        font-size: 0.8rem;
+    }
+}
+
+@media (max-width: 430px) {
+    .mpsm-shell-menu__label {
+        display: none;
+    }
+
+    .mpsm-shell-menu__link {
+        font-size: 1rem;
+    }
+}
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Added isolated responsive styling for the shared light/dark application header and primary menu.
+*/

@@ -41,10 +41,10 @@ try {
         $params['filterText'] = $filterText;
     }
 
-    $payload = json_encode([
+    $payload = encodeDashboardMpsPayload([
         'action' => 'DealerSupply/List',
         'params' => $params
-    ]);
+    ], $dealerCode);
 
     $context = stream_context_create([
         'http' => [
@@ -55,7 +55,7 @@ try {
         ]
     ]);
 
-    $response = file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $response = file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
     if ($response === false) {
         throw new Exception('Failed to contact mps-api backend');
     }

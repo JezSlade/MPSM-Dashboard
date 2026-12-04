@@ -14,6 +14,7 @@ require_once __DIR__ . '/../../mps-api/callbacks/panel-message-common.php';  // 
 require_once __DIR__ . '/../../mps-api/callbacks/command-center-schema.php';
 require_once __DIR__ . '/../../mps-api/callbacks/command-center-engine.php';
 require_once __DIR__ . '/device-drilldown-enrichment.php';
+require_once __DIR__ . '/alert-feed-supply.php';
 
 // Get action from GET, POST, or JSON body
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
@@ -83,15 +84,6 @@ function applyAlertMappingFallback(array &$notification): void
     }
 }
 
-function isTruthyFlag($value): bool
-{
-    if ($value === null) {
-        return false;
-    }
-    $normalized = strtolower(trim((string)$value));
-    return in_array($normalized, ['1', 'true', 'yes', 'on'], true);
-}
-
 function tableExists(PDO $pdo, string $table): bool
 {
     try {
@@ -153,7 +145,7 @@ function ensureCommandCenterIndexes(PDO $pdo): void
 function fetchDeviceMetadataForSerials(PDO $pdo, array $serials): array
 {
     $devicesTable = DB_PREFIX . 'cache_devices';
-    if (empty($serials) || !tableExists($pdo, $devicesTable)) {
+    if (empty($serials) || !selectedDealerOwnsDatabaseCache($pdo) || !tableExists($pdo, $devicesTable)) {
         return [];
     }
 
@@ -223,6 +215,10 @@ function fetchDeviceMetadataForSerials(PDO $pdo, array $serials): array
 }
 
 try {
+    if (in_array($action, ['get_rules', 'create_rule', 'update_rule', 'delete_rule', 'toggle_rule'], true)
+        && getSelectedDealer()['dealerCode'] !== DEFAULT_DEALER_CODE) {
+        jsonError('Notification rule management is available for the default dealer.', 403);
+    }
     switch ($action) {
         case 'get_notifications':
             getNotifications($pdo);
@@ -323,7 +319,6 @@ function getNotifications(PDO $pdo): void
     if ($customerCode === '') {
         $customerCode = null;
     }
-    $includeGlobal = isTruthyFlag($_GET['include_global'] ?? $_POST['include_global'] ?? null);
     $limit = min((int)($_GET['limit'] ?? 50), 100);
     $offset = max(0, (int)($_GET['offset'] ?? 0));
 
@@ -341,14 +336,7 @@ function getNotifications(PDO $pdo): void
         $where[] = "dn.severity = :severity";
         $params[':severity'] = $severity;
     }
-    if ($customerCode !== null) {
-        if ($includeGlobal) {
-            $where[] = "(dn.customer_code = :customer_code OR dn.customer_code IS NULL OR dn.customer_code = '')";
-        } else {
-            $where[] = "dn.customer_code = :customer_code";
-        }
-        $params[':customer_code'] = $customerCode;
-    }
+    $where[] = selectedDealerCustomerCondition('dn.customer_code', $params, $customerCode, 'notification_customer');
 
     $notificationsSql = "SELECT dn.*,
                                 ad.display_name AS alert_display_name,
@@ -372,7 +360,7 @@ function getNotifications(PDO $pdo): void
     $notifications = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     $devicesBySerial = [];
-    if (!empty($notifications) && tableExists($pdo, $devicesTable)) {
+    if (!empty($notifications) && selectedDealerOwnsDatabaseCache($pdo) && tableExists($pdo, $devicesTable)) {
         $serials = array_values(array_unique(array_filter(array_map(static function ($notif) {
             return isset($notif['device_serial']) ? trim((string)$notif['device_serial']) : '';
         }, $notifications))));
@@ -469,111 +457,18 @@ function getNotifications(PDO $pdo): void
             'status' => $status,
             'severity' => $severity,
             'customerCode' => $customerCode,
-            'include_global' => $includeGlobal
+            'include_global' => false
         ]
     ]);
 }
 
 function getCustomers(PDO $pdo): void
 {
-    $customers = [];
-    $seen = [];
-    $addCustomer = static function ($code, $description = null) use (&$customers, &$seen): void {
-        $code = trim((string)$code);
-        if ($code === '' || isset($seen[$code])) {
-            return;
-        }
-        $description = trim((string)($description ?? ''));
-        $seen[$code] = true;
-        $customers[] = [
-            'customer_code' => $code,
-            'customer_description' => $description !== '' ? $description : $code
-        ];
-    };
-
-    $devicesTable = DB_PREFIX . 'cache_devices';
-    if (tableExists($pdo, $devicesTable)) {
-        try {
-            $sql = "SELECT DISTINCT customer_code,
-                           COALESCE(
-                               JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.Customer.Description')),
-                               JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.CustomerDescription')),
-                               JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.CustomerName'))
-                           ) AS customer_description
-                    FROM {$devicesTable}
-                    WHERE customer_code IS NOT NULL AND customer_code <> ''
-                    ORDER BY customer_code ASC";
-            $stmt = $pdo->query($sql);
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                $addCustomer($row['customer_code'] ?? '', $row['customer_description'] ?? '');
-            }
-        } catch (Throwable $error) {
-            error_log('Command center customer list query failed: ' . $error->getMessage());
-        }
-    }
-
-    $panelMessagesTable = DB_PREFIX . 'panel_messages';
-    if (tableExists($pdo, $panelMessagesTable)) {
-        try {
-            $sql = "SELECT customer_code, MAX(customer_description) AS customer_description
-                    FROM {$panelMessagesTable}
-                    WHERE customer_code IS NOT NULL AND customer_code <> ''
-                    GROUP BY customer_code";
-            $stmt = $pdo->query($sql);
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                $addCustomer($row['customer_code'] ?? '', $row['customer_description'] ?? '');
-            }
-        } catch (Throwable $error) {
-            error_log('Command center panel customer list query failed: ' . $error->getMessage());
-        }
-    }
-
-    $aggregationTable = DB_PREFIX . 'alert_aggregations';
-    if (tableExists($pdo, $aggregationTable)) {
-        try {
-            $sql = "SELECT DISTINCT customer_code
-                    FROM {$aggregationTable}
-                    WHERE customer_code IS NOT NULL AND customer_code <> ''";
-            $stmt = $pdo->query($sql);
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                $addCustomer($row['customer_code'] ?? '');
-            }
-        } catch (Throwable $error) {
-            error_log('Command center aggregation customer list query failed: ' . $error->getMessage());
-        }
-    }
-
-    $notificationsTable = DB_PREFIX . 'dashboard_notifications';
-    if (tableExists($pdo, $notificationsTable)) {
-        try {
-            $sql = "SELECT DISTINCT customer_code
-                    FROM {$notificationsTable}
-                    WHERE customer_code IS NOT NULL AND customer_code <> ''";
-            $stmt = $pdo->query($sql);
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                $addCustomer($row['customer_code'] ?? '');
-            }
-        } catch (Throwable $error) {
-            error_log('Command center notification customer list query failed: ' . $error->getMessage());
-        }
-    }
-
-    if (empty($customers)) {
-        try {
-            $apiResponse = callMPSQuery('Customer/GetCustomers', []);
-            if (!empty($apiResponse['Result']) && is_array($apiResponse['Result'])) {
-                foreach ($apiResponse['Result'] as $customer) {
-                    $addCustomer($customer['Code'] ?? $customer['code'] ?? '', $customer['Description'] ?? $customer['description'] ?? '');
-                }
-            }
-        } catch (Throwable $error) {
-            error_log('Command center customer fallback API failed: ' . $error->getMessage());
-        }
-    }
-
-    usort($customers, static function (array $a, array $b): int {
-        return strcasecmp($a['customer_description'], $b['customer_description']);
-    });
+    $customers = array_map(static function (array $customer): array {
+        $code = trim((string)($customer['Code'] ?? $customer['code'] ?? ''));
+        $description = trim((string)($customer['Description'] ?? $customer['description'] ?? $code));
+        return ['customer_code' => $code, 'customer_description' => $description ?: $code];
+    }, getSelectedDealerCustomers(null, ($_GET['refresh'] ?? '') === '1'));
 
     echo json_encode([
         'success' => true,
@@ -817,8 +712,10 @@ function acknowledgeNotification(PDO $pdo): void
     $table = DB_PREFIX . 'dashboard_notifications';
 
     // Check if notification exists and is still active
-    $stmt = $pdo->prepare("SELECT status FROM {$table} WHERE id = :id");
-    $stmt->execute([':id' => $id]);
+    $scopeParams = [':id' => $id];
+    $scope = selectedDealerCustomerCondition('customer_code', $scopeParams, null, 'ack_customer');
+    $stmt = $pdo->prepare("SELECT status FROM {$table} WHERE id = :id AND {$scope}");
+    $stmt->execute($scopeParams);
     $notification = $stmt->fetch();
 
     if (!$notification) {
@@ -835,13 +732,13 @@ function acknowledgeNotification(PDO $pdo): void
                            SET status = 'acknowledged',
                                acknowledged_by = :user_id,
                                acknowledged_at = :ny_time
-                           WHERE id = :id");
+                           WHERE id = :id AND {$scope}");
 
-    $stmt->execute([
+    $stmt->execute(array_merge($scopeParams, [
         ':id' => $id,
         ':user_id' => $_SESSION['user_id'],
         ':ny_time' => $nyTime
-    ]);
+    ]));
 
     echo json_encode([
         'success' => true,
@@ -860,8 +757,10 @@ function dismissNotification(PDO $pdo): void
     $table = DB_PREFIX . 'dashboard_notifications';
 
     // Check if notification exists and is still active
-    $stmt = $pdo->prepare("SELECT status FROM {$table} WHERE id = :id");
-    $stmt->execute([':id' => $id]);
+    $scopeParams = [':id' => $id];
+    $scope = selectedDealerCustomerCondition('customer_code', $scopeParams, null, 'dismiss_customer');
+    $stmt = $pdo->prepare("SELECT status FROM {$table} WHERE id = :id AND {$scope}");
+    $stmt->execute($scopeParams);
     $notification = $stmt->fetch();
 
     if (!$notification) {
@@ -878,13 +777,13 @@ function dismissNotification(PDO $pdo): void
                            SET status = 'dismissed',
                                dismissed_by = :user_id,
                                dismissed_at = :ny_time
-                           WHERE id = :id");
+                           WHERE id = :id AND {$scope}");
 
-    $stmt->execute([
+    $stmt->execute(array_merge($scopeParams, [
         ':id' => $id,
         ':user_id' => $_SESSION['user_id'],
         ':ny_time' => $nyTime
-    ]);
+    ]));
 
     echo json_encode([
         'success' => true,
@@ -1214,10 +1113,7 @@ function appendPanelAggregationFeedRows(PDO $pdo, array &$rows, array &$baseKeys
     $hasPanel = tableExists($pdo, $panelTable);
     $where = [];
     $params = [];
-    if ($customerCode !== '') {
-        $where[] = 'a.customer_code = :customer_code';
-        $params[':customer_code'] = $customerCode;
-    }
+    $where[] = selectedDealerCustomerCondition('a.customer_code', $params, $customerCode, 'feed_panel_customer');
     $whereSql = $where ? 'WHERE ' . implode(' AND ', $where) : '';
     $panelJoin = $hasPanel ? "LEFT JOIN {$panelTable} pm ON pm.id = a.latest_message_id" : '';
     $panelSelect = $hasPanel
@@ -1276,113 +1172,107 @@ function appendMaintenanceFeedRows(PDO $pdo, array &$rows, array &$baseKeys, str
 {
     $drilldownTable = DB_PREFIX . 'cache_device_drilldown';
     $devicesTable = DB_PREFIX . 'cache_devices';
-    if (!tableExists($pdo, $drilldownTable) || !tableExists($pdo, $devicesTable)) {
+    if (!selectedDealerOwnsDatabaseCache($pdo) || !tableExists($pdo, $drilldownTable) || !tableExists($pdo, $devicesTable)) {
         return;
     }
 
     $where = ['cd.is_uninstalled = 0'];
     $params = [];
-    if ($customerCode !== '') {
-        $where[] = 'cd.customer_code = :customer_code';
-        $params[':customer_code'] = $customerCode;
-    }
+    $where[] = selectedDealerCustomerCondition('cd.customer_code', $params, $customerCode, 'feed_maintenance_customer');
     $whereSql = 'WHERE ' . implode(' AND ', $where);
 
-    $sql = "SELECT cdd.serial_number,
-                   cdd.drilldown_data,
-                   cdd.cached_at,
-                   cd.customer_code,
-                   cd.device_data
-            FROM {$drilldownTable} cdd
-            INNER JOIN {$devicesTable} cd ON cd.serial_number = cdd.serial_number
-            {$whereSql}
-            ORDER BY cdd.cached_at DESC
-            LIMIT :limit";
-
-    try {
-        $stmt = $pdo->prepare($sql);
+    $from = "FROM {$drilldownTable} cdd
+             INNER JOIN {$devicesTable} cd ON cd.serial_number = cdd.serial_number
+             {$whereSql}
+             ORDER BY cdd.cached_at DESC, cdd.serial_number DESC
+             LIMIT :limit";
+    $runQuery = static function (string $columns) use ($pdo, $from, $params, $limit): PDOStatement {
+        $statement = $pdo->prepare("SELECT {$columns} {$from}");
         foreach ($params as $key => $value) {
-            $stmt->bindValue($key, $value);
+            $statement->bindValue($key, $value);
         }
-        $stmt->bindValue(':limit', max($limit, 500), PDO::PARAM_INT);
-        $stmt->execute();
-        $records = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    } catch (Throwable $error) {
-        error_log('Command center maintenance feed query failed: ' . $error->getMessage());
-        return;
-    }
+        $statement->bindValue(':limit', max($limit, 500), PDO::PARAM_INT);
+        $statement->execute();
+        return $statement;
+    };
 
-    $serials = array_map(static function ($record) {
-        return $record['serial_number'] ?? '';
-    }, $records);
-    $devicesBySerial = fetchDeviceMetadataForSerials($pdo, $serials);
+    // Resolve metadata and definitions before opening the streaming cursor.
+    $statement = null;
+    $buffered = defined('Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY')
+        ? \Pdo\Mysql::ATTR_USE_BUFFERED_QUERY : PDO::MYSQL_ATTR_USE_BUFFERED_QUERY;
+    try {
+        $statement = $runQuery('cdd.serial_number');
+        $serials = $statement->fetchAll(PDO::FETCH_COLUMN);
+        $statement->closeCursor();
+        $devicesBySerial = fetchDeviceMetadataForSerials($pdo, $serials);
+        commandCenterAlertDefinitions($pdo);
 
-    foreach ($records as $record) {
-        $serial = trim((string)($record['serial_number'] ?? ''));
-        $device = commandCenterDecodeJson($record['device_data'] ?? []);
-        $drilldown = commandCenterDecodeJson($record['drilldown_data'] ?? []);
-        if ($device === [] && $drilldown !== []) {
-            $device = $drilldown;
-        }
-        if ($serial !== '') {
-            $device['SerialNumber'] = $device['SerialNumber'] ?? $serial;
-        }
-        if (!empty($record['customer_code'])) {
-            $device['CustomerCode'] = $device['CustomerCode'] ?? $record['customer_code'];
-        }
-
-        $normalized = mpsm_dd_normalize_payload($device, $drilldown);
-        $alerts = $normalized['maintenance']['alerts'] ?? [];
-        if (!is_array($alerts)) {
-            continue;
-        }
-
-        $deviceMeta = ($serial !== '' && isset($devicesBySerial[$serial])) ? $devicesBySerial[$serial] : [];
-        foreach ($alerts as $alert) {
-            if (!is_array($alert)) {
+        $pdo->setAttribute($buffered, false);
+        $statement = $runQuery('cdd.serial_number, cdd.drilldown_data, cdd.cached_at, cd.customer_code');
+        while ($record = $statement->fetch(PDO::FETCH_ASSOC)) {
+            $serial = trim((string)($record['serial_number'] ?? ''));
+            $drilldown = commandCenterDecodeJson($record['drilldown_data'] ?? []);
+            $maintenance = mpsm_dd_section_data($drilldown, 'maintenanceAlerts');
+            $alerts = mpsm_dd_sort_rows_newest_first(mpsm_dd_as_rows($maintenance));
+            if (!is_array($alerts)) {
                 continue;
             }
-            $code = commandCenterExtractAlertCode($alert);
-            $description = commandCenterFirstText($alert, [
-                'Description',
-                'description',
-                'MaintenanceAlertDescription',
-                'MaintenanceAlert_Description',
-                'Message',
-                'message',
-                'Name',
-                'name',
-            ]);
-            $lastSeen = commandCenterFirstText($alert, [
-                'DateUTC',
-                'dateUTC',
-                'CreatedAt',
-                'created_at',
-                'Date',
-                'date',
-                'LastSeen',
-                'last_seen',
-            ]);
 
-            $row = [
-                'id' => 'maintenance-' . md5($serial . '|' . $code . '|' . json_encode($alert)),
-                'alert_code' => $code,
-                'device_serial' => $serial,
-                'customer_code' => $record['customer_code'] ?? ($deviceMeta['customer_code'] ?? ''),
-                'occurrence_count' => 1,
-                'last_seen' => $lastSeen ?: ($record['cached_at'] ?? ''),
-            ];
-            if ($description !== '') {
-                $row['alert_display_name'] = $description;
-                $row['alert_description'] = $description;
+            $deviceMeta = ($serial !== '' && isset($devicesBySerial[$serial])) ? $devicesBySerial[$serial] : [];
+            foreach ($alerts as $alert) {
+                if (!is_array($alert)) {
+                    continue;
+                }
+                $code = commandCenterExtractAlertCode($alert);
+                $description = commandCenterFirstText($alert, [
+                    'Description',
+                    'description',
+                    'MaintenanceAlertDescription',
+                    'MaintenanceAlert_Description',
+                    'Message',
+                    'message',
+                    'Name',
+                    'name',
+                ]);
+                $lastSeen = commandCenterFirstText($alert, [
+                    'DateUTC',
+                    'dateUTC',
+                    'CreatedAt',
+                    'created_at',
+                    'Date',
+                    'date',
+                    'LastSeen',
+                    'last_seen',
+                ]);
+
+                $row = [
+                    'id' => 'maintenance-' . md5($serial . '|' . $code . '|' . json_encode($alert)),
+                    'alert_code' => $code,
+                    'device_serial' => $serial,
+                    'customer_code' => $record['customer_code'] ?? ($deviceMeta['customer_code'] ?? ''),
+                    'occurrence_count' => 1,
+                    'last_seen' => $lastSeen ?: ($record['cached_at'] ?? ''),
+                ];
+                if ($description !== '') {
+                    $row['alert_display_name'] = $description;
+                    $row['alert_description'] = $description;
+                }
+                $feedRow = commandCenterFeedRow($pdo, $row, $deviceMeta, [
+                    'source' => 'maintenance',
+                    'payload' => $alert,
+                    'alert_code' => $code,
+                ]);
+                commandCenterMergeFeedRow($rows, $baseKeys, $feedRow);
             }
-            $feedRow = commandCenterFeedRow($pdo, $row, $deviceMeta, [
-                'source' => 'maintenance',
-                'payload' => $alert,
-                'alert_code' => $code,
-            ]);
-            commandCenterMergeFeedRow($rows, $baseKeys, $feedRow);
         }
+    } catch (Throwable $error) {
+        error_log('Command center maintenance feed query failed: ' . $error->getMessage());
+        throw $error;
+    } finally {
+        if ($statement instanceof PDOStatement) {
+            $statement->closeCursor();
+        }
+        $pdo->setAttribute($buffered, true);
     }
 }
 
@@ -1395,10 +1285,7 @@ function appendDashboardFallbackFeedRows(PDO $pdo, array &$rows, array &$baseKey
 
     $where = ["dn.status = 'active'"];
     $params = [];
-    if ($customerCode !== '') {
-        $where[] = 'dn.customer_code = :customer_code';
-        $params[':customer_code'] = $customerCode;
-    }
+    $where[] = selectedDealerCustomerCondition('dn.customer_code', $params, $customerCode, 'feed_notification_customer');
 
     $sql = "SELECT dn.*
             FROM {$notifTable} dn
@@ -1442,6 +1329,12 @@ function getAlertsFeed(PDO $pdo): void
     if (strtolower($customerCode) === 'all') {
         $customerCode = '';
     }
+    if ($customerCode !== '') {
+        requireSelectedDealerCustomer($customerCode);
+    } else {
+        getSelectedDealerCustomers();
+    }
+    session_write_close();
     $limit = min(max((int)($_GET['limit'] ?? 50), 1), 500);
     $offset = max(0, (int)($_GET['offset'] ?? 0));
     $sort = trim((string)($_GET['sort'] ?? 'last_seen'));
@@ -1458,6 +1351,16 @@ function getAlertsFeed(PDO $pdo): void
     appendPanelAggregationFeedRows($pdo, $rows, $baseKeys, $customerCode, $sourceBudget);
     appendMaintenanceFeedRows($pdo, $rows, $baseKeys, $customerCode, $sourceBudget);
     appendDashboardFallbackFeedRows($pdo, $rows, $baseKeys, $customerCode, $sourceBudget);
+
+    $notices = $rows ? [] : ['No recorded panel or maintenance history is available for this selection.'];
+    try {
+        foreach (getAlertFeedSupplyRows($customerCode) as $row) {
+            $rows[$row['id']] = $row;
+        }
+    } catch (Throwable $error) {
+        error_log('Command center live supply feed unavailable: ' . $error->getMessage());
+        $notices[] = 'Live supply alerts are temporarily unavailable.';
+    }
 
     $alerts = array_values($rows);
     if ($severity !== '' && in_array($severity, ['critical', 'high', 'warning', 'info'], true)) {
@@ -1503,7 +1406,9 @@ function getAlertsFeed(PDO $pdo): void
             $bv = commandCenterTimestampValue($b['last_seen'] ?? null);
         }
         $comparison = $av <=> $bv;
-        return $comparison === 0 ? 0 : $comparison * $multiplier;
+        return $comparison === 0
+            ? strcmp($a['source'] . ':' . $a['id'], $b['source'] . ':' . $b['id'])
+            : $comparison * $multiplier;
     });
 
     $total = count($alerts);
@@ -1527,8 +1432,9 @@ function getAlertsFeed(PDO $pdo): void
         'sort' => $sort,
         'direction' => $direction,
         'sources' => array_keys($sources),
+        'notices' => $notices,
         'cache' => [
-            'source' => 'local',
+            'source' => 'alert_feed',
             'generated_at' => date('c'),
         ],
     ]);
@@ -1559,10 +1465,7 @@ function getAggregations(PDO $pdo): void
 
     $where = [];
     $params = [];
-    if ($customerCode !== '') {
-        $where[] = 'a.customer_code = :customer_code';
-        $params[':customer_code'] = $customerCode;
-    }
+    $where[] = selectedDealerCustomerCondition('a.customer_code', $params, $customerCode, 'aggregation_customer');
     if ($severity !== '') {
         if ($severity === 'warning') {
             $where[] = "(ad.severity_override = :severity OR ad.severity_override IS NULL OR ad.severity_override = '')";
@@ -1684,18 +1587,20 @@ function getRuleHistory(PDO $pdo): void
     $limit = min((int)($_GET['limit'] ?? 50), 100);
 
     $table = DB_PREFIX . 'rule_match_history';
-    $sql = "SELECT * FROM {$table}";
-
+    $params = [];
+    $where = [selectedDealerCustomerCondition('customer_code', $params, null, 'history_customer')];
     if ($ruleId) {
-        $sql .= " WHERE rule_id = :rule_id";
+        $where[] = 'rule_id = :rule_id';
+        $params[':rule_id'] = $ruleId;
     }
+    $sql = "SELECT * FROM {$table} WHERE " . implode(' AND ', $where);
 
     $sql .= " ORDER BY matched_at_ny DESC LIMIT :limit";
 
     $stmt = $pdo->prepare($sql);
 
-    if ($ruleId) {
-        $stmt->bindValue(':rule_id', $ruleId, PDO::PARAM_INT);
+    foreach ($params as $key => $value) {
+        $stmt->bindValue($key, $value, $key === ':rule_id' ? PDO::PARAM_INT : PDO::PARAM_STR);
     }
 
     $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
@@ -1998,6 +1903,8 @@ function getUnmappedAlerts(PDO $pdo): void
 
     $messagesTable = DB_PREFIX . 'panel_messages';
     $defsTable = DB_PREFIX . 'alert_definitions';
+    $params = [];
+    $scope = selectedDealerCustomerCondition('pm.customer_code', $params, null, 'unmapped_customer');
 
     // Find alert codes in panel_messages that don't have definitions
     $sql = "SELECT pm.maintenance_alert_code as alert_code,
@@ -2009,11 +1916,15 @@ function getUnmappedAlerts(PDO $pdo): void
             WHERE pm.maintenance_alert_code IS NOT NULL
               AND pm.maintenance_alert_code != ''
               AND ad.id IS NULL
+              AND {$scope}
             GROUP BY pm.maintenance_alert_code, pm.panel_configuration
             ORDER BY occurrence_count DESC
             LIMIT :limit";
 
     $stmt = $pdo->prepare($sql);
+    foreach ($params as $key => $value) {
+        $stmt->bindValue($key, $value);
+    }
     $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
     $stmt->execute();
 
@@ -2099,4 +2010,11 @@ CHANGELOG
 - CRITICAL FIX: Added JSON body parsing for action parameter to fix "Invalid action" error when saving rules.
 - Rule create/update requests send action in JSON body, but API was only checking GET/POST.
 - Now checks JSON body if action not found in GET/POST parameters.
+2026-12-02 Codex
+- Scoped notifications, alert feeds, aggregations, customer choices, mutation actions, history, and unmapped alerts to customers authorized for the selected dealer.
+- Limited legacy shared rule management to the dealer that owns the existing configuration.
+2026-12-03 Codex
+- Combined scoped live supplies with recorded alerts before sorting and paging.
+- Reported missing history or unavailable live supply data separately.
+- Honor an explicit refresh of the selected dealer's customer roster.
 */

@@ -33,15 +33,18 @@ if (!function_exists('processNotificationRules')) {
      * @param PDO $pdo Database connection
      * @param int|string $messageId Panel message ID (allow strings from PDO)
      * @param array $messageData Panel message data
+     * @param bool $aggregate Whether the receiver still needs to update the aggregate
      */
-    function processNotificationRules(PDO $pdo, int|string $messageId, array $messageData): void
+    function processNotificationRules(PDO $pdo, int|string $messageId, array $messageData, bool $aggregate = true): void
     {
         try {
             $messageId = (int)$messageId;
             ensureCommandCenterTables($pdo);
 
             // Update alert aggregations first
-            updateAlertAggregation($pdo, $messageData, $messageId);
+            if ($aggregate) {
+                updateAlertAggregation($pdo, $messageData, $messageId);
+            }
 
             // Get all active notification rules
             $rules = getActiveNotificationRules($pdo);
@@ -741,3 +744,9 @@ if (!function_exists('lookupAlertCodeDescription')) {
         }
     }
 }
+
+/*
+CHANGELOG
+2026-12-03 Codex
+- Let the authenticated receiver apply existing default-dealer rules after atomically storing the alert and its aggregate.
+*/

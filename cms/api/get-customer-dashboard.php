@@ -10,11 +10,15 @@ require '../functions.php';
 
 requireAuth();
 
-$customerCode = $_GET['customerCode'] ?? DEFAULT_CUSTOMER_CODE;
+$customerCode = $_GET['customerCode'] ?? '';
+if (!is_string($customerCode) || trim($customerCode) === '') {
+    jsonError('Select a customer before loading the dashboard.', 400);
+}
+$customerCode = trim($customerCode);
 
 try {
     // Call mps-api backend via /query endpoint
-    $payload = json_encode([
+    $payload = encodeDashboardMpsPayload([
         'action' => 'CustomerDashboard/Get',
         'params' => [
             'Code' => $customerCode
@@ -31,7 +35,7 @@ try {
         ]
     ]);
 
-    $response = file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $response = file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
     if ($response === false) {
         throw new Exception("Failed to contact mps-api backend");
     }
@@ -78,6 +82,8 @@ try {
         throw new Exception($data['error'] ?? 'Unknown error from mps-api');
     }
 
+} catch (InvalidArgumentException $e) {
+    jsonError($e->getMessage(), 403);
 } catch (Exception $e) {
     jsonError("Failed to fetch dashboard: " . $e->getMessage());
 }
@@ -86,4 +92,6 @@ try {
 CHANGELOG
 2025-11-28 Codex
 - Added HTTP status/content-type validation and 429 retry_after propagation to prevent HTML/429 responses from breaking customer dashboard JSON parsing.
+2026-12-03 Codex
+- Reject missing customer codes and return a scoped error for unavailable customers.
 */

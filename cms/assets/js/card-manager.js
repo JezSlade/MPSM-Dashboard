@@ -39,7 +39,10 @@ const CardManager = (function () {
     }
 
     function setContext(context) {
-        state.context = Object.assign({}, context);
+        if (getContextHash(context) === getContextHash(state.context)) return;
+        state.context = context ? { ...context } : null;
+        state.cardSnapshots = {};
+        clearCache();
     }
 
     function getContextHash(context) {
@@ -104,9 +107,8 @@ const CardManager = (function () {
     }
 
     async function refreshAll(force = false) {
-        if (!state.context) {
-            throw new Error('CardManager context not set');
-        }
+        const context = state.context;
+        if (!context) return;
 
         if (force) {
             clearCache();
@@ -118,7 +120,7 @@ const CardManager = (function () {
         const batchSize = 2;
         const batchDelay = 1000; // ms
 
-        for (let i = 0; i < state.enabled.length; i += batchSize) {
+        for (let i = 0; i < state.enabled.length && state.context === context; i += batchSize) {
             const batch = state.enabled.slice(i, i + batchSize);
             await Promise.all(batch.map(id => refreshCard(id, force)));
 
@@ -130,6 +132,8 @@ const CardManager = (function () {
     }
 
     async function refreshCard(cardId, force = false) {
+        const context = state.context;
+        if (!context) return;
         const definition = state.cards.find(card => card.id === cardId);
         if (!definition) return;
 
@@ -153,12 +157,14 @@ const CardManager = (function () {
         body.innerHTML = '<div class="card-loading"><i class="fas fa-spinner fa-spin"></i></div>';
 
         try {
-            const snapshot = await definition.load(createHelpers(), state.context);
+            const snapshot = await definition.load(createHelpers(), context);
+            if (state.context !== context) return;
             state.cardSnapshots[cardId] = snapshot;
             setCachedData(cardId, snapshot); // Cache the result
             renderSnapshot(cardEl, definition, snapshot);
             state.onCardData(cardId, snapshot);
         } catch (error) {
+            if (state.context !== context) return;
             console.error(`Failed to load card ${cardId}`, error);
             body.innerHTML = `
                 <div class="card-error">
@@ -307,4 +313,10 @@ const CardManager = (function () {
         setEnabledCards
     };
 })();
+
+/*
+CHANGELOG
+2026-12-03 Codex
+- Pause customer cards without a validated context and discard results from a previous context.
+*/
 

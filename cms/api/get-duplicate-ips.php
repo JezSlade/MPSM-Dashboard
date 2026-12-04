@@ -7,14 +7,9 @@
 require '../config.php';
 require '../functions.php';
 
-// Auth bypass: Allow secret parameter for programmatic access
-$bypassSecret = 'DEALER_API_2025';
-$providedSecret = $_GET['secret'] ?? $_POST['secret'] ?? '';
-$authBypassed = ($providedSecret === $bypassSecret);
-
-if (!$authBypassed) {
-    requireAuth();
-}
+requireAuth();
+session_write_close();
+define('MPSM_REPORT_DEADLINE', microtime(true) + 12);
 
 
 $forceRefresh = isset($_GET['force']) && $_GET['force'] === '1';
@@ -27,6 +22,9 @@ $includeUninstalled = isset($_GET['includeUninstalled'])
     && in_array(strtolower((string)$_GET['includeUninstalled']), ['1', 'true', 'yes'], true);
 
 try {
+    if ($customerCode !== '') {
+        requireSelectedDealerCustomer($customerCode);
+    }
     $cacheKey = 'duplicate-ips-analysis-' . md5(json_encode([
         'customerCode' => $customerCode,
         'includeUninstalled' => $includeUninstalled,
@@ -79,7 +77,7 @@ try {
 
 } catch (Exception $e) {
     error_log("Duplicate IPs API Error: " . $e->getMessage());
-    jsonError("Failed to analyze duplicate IPs: " . $e->getMessage());
+    jsonError("Failed to analyze duplicate IPs: " . $e->getMessage(), $e->getCode() === 503 ? 503 : 500);
 }
 
 function analyzeDuplicateIPs(bool $forceRefresh = false, string $customerCode = '', bool $includeUninstalled = false) {
@@ -124,6 +122,9 @@ function duplicateIpTruthy($value): bool {
 
 function fetchDevicesFromCache(?int &$cacheAgeSeconds = null, string $customerCode = '', bool $includeUninstalled = false): array {
     $pdo = getDatabase();
+    if (!selectedDealerOwnsDatabaseCache($pdo)) {
+        return [];
+    }
     $installedPredicate = "
         is_uninstalled = 0
         AND LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.InstallStatus')), '')) NOT IN ('uninstalled', 'deleted', 'removed', 'retired')
@@ -196,8 +197,9 @@ function fetchDevicesFromCache(?int &$cacheAgeSeconds = null, string $customerCo
 }
 
 function fetchDevicesViaQuery(string $customerCode = '', bool $includeUninstalled = false): array {
-    $dealerId = DEFAULT_DEALER_ID;
-    $dealerCode = DEFAULT_DEALER_CODE;
+    $dealer = getSelectedDealer();
+    $dealerId = $dealer['dealerId'];
+    $dealerCode = $dealer['dealerCode'];
     $pageRows = 100;   // vendor hard-limit
     $maxPages = 600;   // ~60k devices
     $maxEmptyPages = 3;
@@ -232,12 +234,7 @@ function fetchDevicesViaQuery(string $customerCode = '', bool $includeUninstalle
             return $value !== null;
         });
 
-        try {
-            $response = callMpsApiWithRetry('Device/List', $params);
-        } catch (Exception $e) {
-            error_log("[DUP-IP-DIAG] Device/List page {$page} API error: " . $e->getMessage());
-            break;
-        }
+        $response = queryMpsApi('Device/List', $params);
 
         if (!$response || !is_array($response)) {
             error_log("[DUP-IP-DIAG] Device/List page {$page} returned empty/invalid response");
@@ -286,8 +283,8 @@ function fetchDevicesViaQuery(string $customerCode = '', bool $includeUninstalle
         }
 
         // Detect expected pages from TotalRows
-        if ($expectedPages === null && isset($response['TotalRows'])) {
-            $expectedRows = (int)$response['TotalRows'];
+        if ($expectedPages === null && isset($response['meta']['total_rows'])) {
+            $expectedRows = (int)$response['meta']['total_rows'];
             $expectedPages = max(1, (int)ceil($expectedRows / $pageRows));
             error_log("[DUP-IP-DIAG] Detected TotalRows={$expectedRows}, expectedPages={$expectedPages}");
         }
@@ -330,12 +327,7 @@ function fetchDevicesViaQuery(string $customerCode = '', bool $includeUninstalle
         $params = $deletedParams;
         $params['PageNumber'] = $page;
 
-        try {
-            $response = callMpsApiWithRetry('Device/Deleted/ListByDealer', $params);
-        } catch (Exception $e) {
-            error_log("[DUP-IP-DIAG] Device/Deleted page {$page} API error: " . $e->getMessage());
-            break;
-        }
+        $response = queryMpsApi('Device/Deleted/ListByDealer', $params);
 
         if (!$response || !is_array($response)) {
             error_log("[DUP-IP-DIAG] Device/Deleted page {$page} returned empty/invalid response");
@@ -384,39 +376,6 @@ function fetchDevicesViaQuery(string $customerCode = '', bool $includeUninstalle
     error_log("[DUP-IP-DIAG] fetchDevicesViaQuery complete - total devices: " . count($allDevices) . " ({$installedCount} installed + {$deletedCount} deleted)");
 
     return $allDevices;
-}
-
-/**
- * Call MPS API with retry logic and rate limit handling
- */
-function callMpsApiWithRetry(string $action, array $params = [], int $maxAttempts = 5): ?array {
-    $baseDelaySeconds = 2;
-    $lastError = null;
-
-    for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
-        try {
-            return callMPSAPI($action, $params);
-        } catch (Exception $e) {
-            $lastError = $e->getMessage();
-            $isRateLimit = stripos($lastError, '429') !== false || stripos($lastError, 'rate') !== false;
-            $delay = min(60, (int)($baseDelaySeconds * $attempt));
-
-            if ($isRateLimit) {
-                error_log("[DUP-IP-DIAG] Rate limit on {$action} (attempt {$attempt}/{$maxAttempts}): {$lastError}. Sleeping {$delay}s");
-            } else {
-                error_log("[DUP-IP-DIAG] API error on {$action} (attempt {$attempt}/{$maxAttempts}): {$lastError}. Sleeping {$delay}s");
-            }
-
-            if ($attempt === $maxAttempts) {
-                throw $e;
-            }
-
-            sleep($delay);
-        }
-    }
-
-    error_log("[DUP-IP-DIAG] API {$action} failed after {$maxAttempts} attempts: {$lastError}");
-    return null;
 }
 
 
@@ -636,4 +595,7 @@ CHANGELOG
   * Added callMpsApiWithRetry() with exponential backoff and rate limit handling
   * Enhanced diagnostic logging with [DUP-IP-DIAG] prefix
   * Expected outcome: 5000+ devices instead of 100
+2026-12-02 Codex
+- Bypassed the shared SQL cache when it is not owned by the selected dealer.
+- Returned a bounded, visible failure when any live page fails instead of caching a partial report.
 */

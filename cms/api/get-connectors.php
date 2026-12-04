@@ -12,7 +12,7 @@ requireAuth();
 $customerCode = $_GET['customerCode'] ?? DEFAULT_CUSTOMER_CODE;
 
 try {
-    $payload = json_encode([
+    $payload = encodeDashboardMpsPayload([
         'action' => 'CustomerDashboard/Connectors',
         'params' => [
             'Code' => $customerCode
@@ -28,7 +28,7 @@ try {
         ]
     ]);
 
-    $response = file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $response = file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
     if ($response === false) {
         throw new Exception('Failed to contact mps-api backend');
     }

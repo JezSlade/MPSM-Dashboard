@@ -60,6 +60,12 @@ body {
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+.mobile-context-header {
+    position: relative;
+    top: auto;
+    z-index: 5;
+}
+
 .header-top {
     display: flex;
     align-items: center;
@@ -908,4 +914,6 @@ CHANGELOG
 - Restyled header to use a single inline customer dropdown as the title for faster switching.
 2025-11-29 Codex
 - Styled mobile lifecycle list, pagination, and create/update sheets to mirror desktop CRUD ergonomics on phones.
+2026-12-02 Codex
+- Repositioned the customer and search context beneath the shared application shell.
 */

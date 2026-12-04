@@ -45,39 +45,40 @@ $dealerCode = htmlspecialchars($preferences['dealerCode'] ?? DEFAULT_DEALER_CODE
 $dealerId = htmlspecialchars($preferences['dealerId'] ?? DEFAULT_DEALER_ID, ENT_QUOTES, 'UTF-8');
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="<?php echo $theme; ?>">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+    <meta name="theme-color" content="#121924">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="MPSM">
     <title>MPSM Mobile</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="assets/mobile.css">
+    <link rel="stylesheet" href="assets/mobile.css?v=<?= filemtime(__DIR__ . '/assets/mobile.css') ?>">
+    <link rel="stylesheet" href="assets/site-shell.css?v=<?= filemtime(__DIR__ . '/assets/site-shell.css') ?>">
 </head>
 <body data-theme="<?php echo $theme; ?>">
+    <?php
+    $shellTitle = 'Mobile Dashboard';
+    $shellIcon = 'mobile-screen';
+    $shellActive = 'dashboard';
+    $shellPreferences = $preferences;
+    $shellRefreshId = 'mobile-refresh';
+    require __DIR__ . '/partials/site-shell.php';
+    ?>
     <div class="mobile-page">
-        <header class="mobile-header">
-            <div class="header-top">
-                <div class="brand">
-                    <span class="brand-icon"><i class="fas fa-bolt"></i></span>
-                    <div class="brand-text">
-                        <div class="brand-label">Active customer</div>
-                        <div class="brand-name" id="mobile-customer-name"><?php echo $customerName ?: 'Select customer'; ?></div>
-                        <select id="mobile-customer-select" class="customer-select" aria-label="Select customer">
-                            <option value="<?php echo $customerCode; ?>" selected>
-                                <?php echo $customerName ? $customerName . ' (' . $customerCode . ')' : $customerCode; ?>
-                            </option>
-                        </select>
-                    </div>
-                </div>
-                <div class="quick-links">
-                    <a class="icon-btn" href="index.php?forceDesktop=1" title="Full Dashboard"><i class="fas fa-desktop"></i></a>
-                    <button class="icon-btn" id="mobile-refresh" title="Refresh">
-                        <i class="fas fa-rotate"></i>
-                    </button>
-                    <button class="icon-btn" id="mobile-logout" title="Logout">
-                        <i class="fas fa-sign-out-alt"></i>
-                    </button>
-                </div>
+        <section class="mobile-header mobile-context-header" aria-label="Customer context and device search">
+            <div class="brand-text">
+                <div class="brand-label">Active customer</div>
+                <div class="brand-name" id="mobile-customer-name"><?php echo $customerName ?: 'Select customer'; ?></div>
+                <select id="mobile-customer-select" class="customer-select" aria-label="Select customer">
+                    <option value="<?php echo $customerCode; ?>" selected>
+                        <?php echo $customerName ? $customerName . ' (' . $customerCode . ')' : $customerCode; ?>
+                    </option>
+                </select>
             </div>
             <div class="header-context">
                 <div class="context-chip">
@@ -85,6 +86,7 @@ $dealerId = htmlspecialchars($preferences['dealerId'] ?? DEFAULT_DEALER_ID, ENT_
                     <span id="mobile-customer-code"><?php echo $customerCode; ?></span>
                 </div>
                 <div id="mobile-customer-status" class="switch-status" aria-live="polite"></div>
+                <a class="icon-btn" href="index.php?forceDesktop=1" title="Use desktop dashboard" aria-label="Use desktop dashboard"><i class="fas fa-desktop"></i></a>
             </div>
             <div class="search-box">
                 <label for="mobile-search" class="sr-only">Search devices</label>
@@ -97,17 +99,14 @@ $dealerId = htmlspecialchars($preferences['dealerId'] ?? DEFAULT_DEALER_ID, ENT_
                 </div>
                 <div id="mobile-search-results" class="mobile-search-results"></div>
             </div>
-        </header>
+        </section>
 
         <main class="mobile-content">
             <section class="mobile-quick-grid">
-                <button class="quick-card" data-target="alerts">
-                    <div class="quick-icon critical"><i class="fas fa-bell"></i></div>
-                    <div>
-                        <div class="quick-label">Alerts</div>
-                        <div id="mobile-alert-count" class="quick-value">--</div>
-                    </div>
-                </button>
+                <a class="quick-card" href="command-center.php">
+                    <div class="quick-icon critical"><i class="fas fa-bell" aria-hidden="true"></i></div>
+                    <div class="quick-value">Alerts</div>
+                </a>
                 <button class="quick-card" data-target="lookup">
                     <div class="quick-icon primary"><i class="fas fa-print"></i></div>
                     <div>
@@ -124,26 +123,7 @@ $dealerId = htmlspecialchars($preferences['dealerId'] ?? DEFAULT_DEALER_ID, ENT_
                 </button>
             </section>
 
-            <section id="mobile-alerts" class="mobile-section active" data-section="alerts">
-                <div class="section-header">
-                    <div>
-                        <p class="section-eyebrow">System alerts</p>
-                        <h2>Active alerts</h2>
-                    </div>
-                    <div class="section-actions">
-                        <button id="mobile-alert-filter" class="icon-btn small" title="Filter alerts"><i class="fas fa-filter"></i></button>
-                        <button id="mobile-alert-refresh" class="icon-btn small" title="Refresh alerts"><i class="fas fa-sync-alt"></i></button>
-                    </div>
-                </div>
-                <div id="mobile-alert-list" class="mobile-card-list">
-                    <div class="empty-state">
-                        <i class="fas fa-spinner fa-spin"></i>
-                        <p>Loading alerts...</p>
-                    </div>
-                </div>
-            </section>
-
-            <section id="mobile-lookup" class="mobile-section" data-section="lookup">
+            <section id="mobile-lookup" class="mobile-section active" data-section="lookup">
                 <div class="section-header">
                     <div>
                         <p class="section-eyebrow">Device search</p>
@@ -215,14 +195,6 @@ $dealerId = htmlspecialchars($preferences['dealerId'] ?? DEFAULT_DEALER_ID, ENT_
                     </div>
                 </div>
                 <div class="link-list">
-                    <a class="link-item" href="command-center.php">
-                        <span><i class="fas fa-shield-alt"></i> Command Center</span>
-                        <i class="fas fa-arrow-right"></i>
-                    </a>
-                    <a class="link-item" href="command-center.php?tab=panel&customerCode=<?php echo urlencode($customerCode); ?>&hours=24">
-                        <span><i class="fas fa-satellite-dish"></i> Panel Stream</span>
-                        <i class="fas fa-arrow-right"></i>
-                    </a>
                     <a class="link-item" href="payload-debugger.php">
                         <span><i class="fas fa-bug"></i> Payload Debugger</span>
                         <i class="fas fa-arrow-right"></i>
@@ -240,11 +212,11 @@ $dealerId = htmlspecialchars($preferences['dealerId'] ?? DEFAULT_DEALER_ID, ENT_
         </main>
 
         <nav class="mobile-nav">
-            <button class="nav-btn active" data-target="alerts">
-                <i class="fas fa-bell"></i>
+            <a class="nav-btn" href="command-center.php">
+                <i class="fas fa-bell" aria-hidden="true"></i>
                 <span>Alerts</span>
-            </button>
-            <button class="nav-btn" data-target="lookup">
+            </a>
+            <button class="nav-btn active" data-target="lookup">
                 <i class="fas fa-print"></i>
                 <span>Lookup</span>
             </button>
@@ -428,7 +400,8 @@ $dealerId = htmlspecialchars($preferences['dealerId'] ?? DEFAULT_DEALER_ID, ENT_
             theme: "<?php echo $theme; ?>"
         };
     </script>
-    <script src="assets/mobile.js"></script>
+    <script src="assets/mobile.js?v=<?= filemtime(__DIR__ . '/assets/mobile.js') ?>"></script>
+    <script src="assets/site-shell.js?v=<?= filemtime(__DIR__ . '/assets/site-shell.js') ?>"></script>
 </body>
 </html>
 <?php
@@ -445,5 +418,13 @@ CHANGELOG
 - Added mobile preference cookies and desktop override to mirror desktop redirect behavior and improve session persistence.
 2025-11-29 Codex
 - Added mobile-native lifecycle list with filters, pagination, and create/update sheets to match desktop CRUD fields on small screens.
+2026-11-29 Codex
+- Added PWA manifest, theme, and Apple home-screen icon metadata.
+2026-12-02 Codex
+- Added the shared application shell and retained customer selection, device search, refresh, and desktop-view access as mobile page context.
+- Versioned the mobile stylesheet so returning browsers load the shared-shell layout adjustment immediately.
+2026-12-03 Codex
+- Linked mobile Alerts to the shared page and opened the dashboard on device lookup.
+- Hid decorative bell icons from the accessible names of the Alerts links.
 */
 ?>

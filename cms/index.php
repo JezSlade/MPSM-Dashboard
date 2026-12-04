@@ -7,6 +7,13 @@
 require 'config.php';
 require 'functions.php';
 
+if (in_array($_GET['tab'] ?? '', ['alerts', 'notifications', 'panel', 'rules', 'definitions', 'statistics'], true)) {
+    $customer = $_GET['customerCode'] ?? '';
+    header('Location: command-center.php' . (is_string($customer) && $customer !== ''
+        ? '?' . http_build_query(['customerCode' => $customer]) : ''));
+    exit;
+}
+
 // Redirect mobile users to the mobile dashboard unless they explicitly force desktop
 $userAgent = $_SERVER['HTTP_USER_AGENT'] ?? '';
 $isMobileUa = (bool)preg_match('/Mobile|Android|iPhone|iPad|iPod/i', $userAgent);
@@ -51,55 +58,46 @@ $userId = $_SESSION['user_id'];
 $preferences = getUserPreferences($userId);
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="<?= htmlspecialchars($preferences['theme'] ?? 'light') ?>">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#121924">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="MPSM">
     <title><?= APP_NAME ?></title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link rel="stylesheet" href="assets/style.css?v=<?= filemtime(__DIR__ . '/assets/style.css') ?>">
+    <link rel="stylesheet" href="assets/site-shell.css?v=<?= filemtime(__DIR__ . '/assets/site-shell.css') ?>">
 </head>
 <body data-theme="<?= htmlspecialchars($preferences['theme'] ?? 'light') ?>">
-    <!-- Header -->
-    <header class="header">
-        <div class="container">
-            <h1><?= APP_NAME ?></h1>
-            <div class="header-search">
-                <div class="global-device-search">
-                    <i class="fas fa-search"></i>
-                    <input type="search" id="global-device-search" placeholder="Search all devices..." autocomplete="off">
-                    <div id="global-search-results" class="global-search-dropdown" style="display:none;"></div>
-                </div>
-            </div>
-            <div class="header-actions">
-                <a href="dealer.php" class="btn-icon" title="Dealer Dashboard">
-                    <i class="fas fa-chart-line"></i>
-                </a>
-                <a href="toner-alerts.php" class="btn-icon" title="Toner Alerts">
-                    <i class="fas fa-print"></i>
-                </a>
-                <a href="command-center.php" class="btn-icon" title="Command Center">
-                    <i class="fas fa-shield-alt"></i>
-                    <span id="notification-badge" class="notification-badge" style="display:none;">0</span>
-                </a>
-                <button id="theme-toggle" class="btn-icon" title="Toggle theme">
-                    <i class="fas fa-moon"></i>
-                </button>
-                <button id="refresh-btn" class="btn-icon" title="Refresh">
-                    <i class="fas fa-sync-alt"></i>
-                </button>
-                <button id="logout-btn" class="btn-icon" title="Logout">
-                    <i class="fas fa-sign-out-alt"></i>
-                </button>
+    <?php
+    $shellTitle = 'Dashboard';
+    $shellIcon = 'gauge-high';
+    $shellActive = 'dashboard';
+    $shellPreferences = $preferences;
+    $shellRefreshId = 'refresh-btn';
+    require __DIR__ . '/partials/site-shell.php';
+    ?>
+
+    <div class="container" style="padding-top: 1rem;">
+        <div class="header-search" style="max-width: 600px; margin-inline: auto; padding: 0;">
+            <div class="global-device-search">
+                <i class="fas fa-search"></i>
+                <input type="search" id="global-device-search" placeholder="Search all devices..." autocomplete="off">
+                <div id="global-search-results" class="global-search-dropdown" style="display:none;"></div>
             </div>
         </div>
-    </header>
+    </div>
 
     <!-- Navigation -->
     <nav class="nav">
         <div class="container">
             <button class="nav-tab active" data-tab="dashboard">Dashboard</button>
-            <button class="nav-tab" data-tab="alerts">Alerts</button>
+            <a class="nav-tab" href="command-center.php">Alerts</a>
             <button class="nav-tab" data-tab="admin">Admin</button>
         </div>
     </nav>
@@ -128,10 +126,6 @@ $preferences = getUserPreferences($userId);
                 <div id="supply-alerts" style="display:none;"></div>
                 <div id="dashboard-card-container" class="dashboard-card-grid"></div>
             </div>
-        </div>
-
-        <div id="alerts-tab" class="tab-content">
-            <?php require __DIR__ . '/partials/alert-center.php'; ?>
         </div>
 
         <!-- Admin Tab -->
@@ -509,34 +503,17 @@ $preferences = getUserPreferences($userId);
     <div id="toast-container"></div>
 
     <!-- Device Detail Modal -->
-    <div id="device-modal" class="modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h2 id="modal-device-name">Device Details</h2>
-                <button class="modal-close" onclick="closeDeviceModal()">&times;</button>
-            </div>
-            <div id="modal-device-body" class="modal-body">
-                <div class="loading">Loading device details...</div>
-            </div>
-        </div>
-    </div>
+    <?php require __DIR__ . '/partials/device-modal.php'; ?>
 
     <!-- JavaScript -->
     <script src="assets/js/table-utils.js?v=<?= filemtime(__DIR__ . '/assets/js/table-utils.js') ?>"></script>
     <script src="assets/js/card-registry.js?v=<?= filemtime(__DIR__ . '/assets/js/card-registry.js') ?>"></script>
     <script src="assets/js/card-manager.js?v=<?= filemtime(__DIR__ . '/assets/js/card-manager.js') ?>"></script>
     <script src="assets/hero-notifications.js?v=<?= filemtime(__DIR__ . '/assets/hero-notifications.js') ?>"></script>
-    <script>
-        window.ALERT_CENTER_BOOTSTRAP = {
-            autoMount: false,
-            rootSelector: '#alerts-tab #alert-center-root',
-            embedded: true
-        };
-    </script>
-    <script src="assets/command-center.js?v=<?= filemtime(__DIR__ . '/assets/command-center.js') ?>"></script>
     <script src="assets/app.js?v=<?= filemtime(__DIR__ . '/assets/app.js') ?>"></script>
     <script src="assets/error-logs.js?v=<?= filemtime(__DIR__ . '/assets/error-logs.js') ?>"></script>
     <script src="api/cache-engine.js?v=<?= filemtime(__DIR__ . '/api/cache-engine.js') ?>"></script>
+    <script src="assets/site-shell.js?v=<?= filemtime(__DIR__ . '/assets/site-shell.js') ?>"></script>
 </body>
 </html>
 <?php
@@ -548,5 +525,11 @@ CHANGELOG
 - Added mobile user-agent redirect with desktop/mobile overrides and persistent cookie hints to keep mobile users on mobile.php.
 2025-12-06 Codex
 - Rebranded dealer dashboard header link and updated path to dealer.php.
+2026-11-29 Codex
+- Added PWA manifest, theme, and Apple home-screen icon metadata.
+2026-12-02 Codex
+- Replaced the page-specific header with the shared application shell and retained device search as page context.
+2026-12-03 Codex
+- Routed the Alerts tab and old Alerts URLs to the standalone page.
 */
 ?>

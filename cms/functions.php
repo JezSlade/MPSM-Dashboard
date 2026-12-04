@@ -108,7 +108,6 @@ function getMPSToken() {
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlError = curl_error($ch);
-        curl_close($ch);
 
         if ($response === false) {
             // FIX BUG #6: Reset token on failure
@@ -168,7 +167,6 @@ function callMPSAPI($action, $params = []) {
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
 
         if ($httpCode !== 200) {
             throw new Exception("API call failed with HTTP $httpCode");
@@ -345,6 +343,15 @@ function saveUserPreferences($userId, $preferences) {
     // Load existing preferences first to merge
     $existing = getUserPreferences($userId);
 
+    if (array_key_exists('dealerCode', $preferences)) {
+        $dealer = resolveSelectedDealer($userId, (string)$preferences['dealerCode'], $existing);
+        $preferences['dealerCode'] = $dealer['dealerCode'];
+        $preferences['dealerId'] = $dealer['dealerId'];
+        if ($dealer['dealerCode'] !== ($existing['dealerCode'] ?? DEFAULT_DEALER_CODE)) {
+            $preferences = array_replace($preferences, ['customerCode' => '', 'customerId' => '', 'customerName' => '']);
+        }
+    }
+
     // Merge new preferences with existing (new values override)
     $merged = array_merge($existing, $preferences);
 
@@ -387,33 +394,224 @@ function decryptSecret($encoded) {
  * Find the saved credential profile for a dealer code, or null if the
  * dealer is the default (served by the shared service account).
  */
-function findDealerProfile($userId, $dealerCode) {
-    if (!$userId || !$dealerCode) {
-        return null;
+/**
+ * Resolve one dealer from the current user's authorized profiles.
+ * The saved preference is the source of truth unless an explicit code is
+ * being validated while the preference itself is saved.
+ */
+function resolveSelectedDealer($userId, $dealerCode = null, ?array $preferences = null): array {
+    $preferences = $preferences ?? getUserPreferences($userId);
+    $dealerCode = trim((string)($dealerCode ?? ($preferences['dealerCode'] ?? DEFAULT_DEALER_CODE)));
+
+    if ($dealerCode === DEFAULT_DEALER_CODE) {
+        return [
+            'dealerCode' => DEFAULT_DEALER_CODE,
+            'dealerId' => DEFAULT_DEALER_ID,
+            'profile' => null
+        ];
     }
-    $prefs = getUserPreferences($userId);
-    foreach ($prefs['dealerProfiles'] ?? [] as $profile) {
+
+    foreach ($preferences['dealerProfiles'] ?? [] as $profile) {
         if (($profile['dealerCode'] ?? null) === $dealerCode) {
-            return $profile;
+            return [
+                'dealerCode' => $dealerCode,
+                'dealerId' => (string)($profile['dealerId'] ?? ''),
+                'profile' => $profile
+            ];
         }
     }
-    return null;
+
+    throw new InvalidArgumentException('Selected dealer is not authorized for this user');
+}
+
+function getSelectedDealer($userId = null): array {
+    static $selected = [];
+    $userId = $userId ?? ($_SESSION['user_id'] ?? null);
+    if (!$userId) {
+        return ['dealerCode' => DEFAULT_DEALER_CODE, 'dealerId' => DEFAULT_DEALER_ID, 'profile' => null];
+    }
+
+    return $selected[$userId] ??= resolveSelectedDealer($userId);
+}
+
+/** Keep all vendor filters aligned with the saved dealer and credential set. */
+function scopeMpsParamsToDealer(array $params, array $dealer, string $action = ''): array {
+    foreach (['DealerCode', 'dealerCode'] as $key) {
+        if (array_key_exists($key, $params)) {
+            $params[$key] = $dealer['dealerCode'];
+        }
+    }
+    if (array_key_exists('FilterDealerCodes', $params)) {
+        $params['FilterDealerCodes'] = [$dealer['dealerCode']];
+    }
+    if ($action === 'DealerSupply/List' && array_key_exists('code', $params)) {
+        $params['code'] = $dealer['dealerCode'];
+    }
+    foreach (['FilterDealerId', 'dealerId'] as $key) {
+        if (array_key_exists($key, $params)) {
+            $params[$key] = $dealer['dealerId'];
+        }
+    }
+    foreach (['CustomerCode', 'customerCode'] as $key) {
+        if (!empty($params[$key])) {
+            requireSelectedDealerCustomer((string)$params[$key]);
+        }
+    }
+    if (!empty($params['FilterCustomerCodes']) && is_array($params['FilterCustomerCodes'])) {
+        foreach ($params['FilterCustomerCodes'] as $customerCode) {
+            requireSelectedDealerCustomer((string)$customerCode);
+        }
+    }
+    if (str_starts_with($action, 'CustomerDashboard/')) {
+        foreach (['Code', 'code'] as $key) {
+            if (!empty($params[$key])) {
+                requireSelectedDealerCustomer((string)$params[$key]);
+            }
+        }
+    }
+    return $params;
 }
 
 /**
- * Call the mps-api /query endpoint. MPS Monitor gives each dealer its own
- * complete login (username/password + OAuth client ID/secret) - there is no
- * single account that sees multiple dealers. When $dealerCode (or
- * $params['DealerCode'] if $dealerCode is omitted) matches a saved profile
- * for $userId, that dealer's own credentials are used instead of the shared
- * service account. Falls back to the service account (the default dealer)
- * otherwise. $dealerCode lets a caller pick the auth profile without adding
- * a DealerCode field to actions that don't take one (e.g. Device/Get).
+ * The legacy SQL caches are populated by the default-dealer background job.
+ * Verify the device rows also match before serving any of those tables.
  */
-function queryMpsApi($action, $params, $userId = null, $dealerCode = null) {
-    $payload = ['action' => $action, 'params' => $params];
+function selectedDealerOwnsDatabaseCache(PDO $pdo, $userId = null): bool {
+    static $verified = [];
+    $dealer = getSelectedDealer($userId);
+    if ($dealer['dealerCode'] !== DEFAULT_DEALER_CODE) {
+        return false;
+    }
+    $connection = spl_object_id($pdo);
+    if (isset($verified[$connection])) {
+        return $verified[$connection];
+    }
+    $table = DB_PREFIX . 'cache_devices';
+    try {
+        $stmt = $pdo->query("SHOW TABLES LIKE " . $pdo->quote($table));
+        if (!$stmt->fetchColumn()) {
+            return false;
+        }
+        $stmt = $pdo->prepare("SELECT COUNT(*) AS total,
+            SUM(CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.DealerCode')) = :dealerCode THEN 1 ELSE 0 END) AS owned
+            FROM {$table}");
+        $stmt->execute([':dealerCode' => $dealer['dealerCode']]);
+        $counts = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        return $verified[$connection] = (int)($counts['total'] ?? 0) > 0
+            && (int)$counts['total'] === (int)($counts['owned'] ?? 0);
+    } catch (Throwable $error) {
+        error_log('Dealer cache ownership check failed: ' . $error->getMessage());
+        return false;
+    }
+}
 
-    $profile = findDealerProfile($userId, $dealerCode ?? ($params['DealerCode'] ?? null));
+function requireSelectedDealerDatabaseCache(PDO $pdo): void {
+    if (!selectedDealerOwnsDatabaseCache($pdo)) {
+        jsonError('Cached data is not available for the selected dealer; use the live endpoint.', 409);
+    }
+}
+
+/** Fetch and briefly session-cache the customer membership for the selected dealer. */
+function getSelectedDealerCustomers($userId = null, bool $refresh = false): array {
+    $userId = $userId ?? ($_SESSION['user_id'] ?? null);
+    if (!$userId) {
+        return [];
+    }
+    $dealer = getSelectedDealer($userId);
+    static $requestCustomers = [];
+    $key = hash('sha256', serialize([$userId, $dealer]));
+    if (!$refresh && isset($requestCustomers[$key])) {
+        return $requestCustomers[$key];
+    }
+    $cached = $_SESSION['dealer_customer_scope'][$key] ?? null;
+    if (!$refresh && is_array($cached) && (time() - (int)($cached['stored_at'] ?? 0)) < 300) {
+        return $requestCustomers[$key] = ($cached['customers'] ?? []);
+    }
+
+    $params = [
+        'DealerCode' => $dealer['dealerCode'],
+        'PageNumber' => 1,
+        'PageRows' => 500,
+        'SortColumn' => 'Description',
+        'SortOrder' => 'Asc'
+    ];
+    if ($refresh) {
+        $params['skipCache'] = true;
+    }
+    $customers = [];
+    for ($page = 1; ; $page++) {
+        $params['PageNumber'] = $page;
+        $response = queryMpsApi('Customer/GetCustomers', $params, $userId);
+        $rows = extractDevicesFromResponse($response);
+        $countBefore = count($customers);
+        foreach ($rows as $customer) {
+            $code = trim((string)($customer['Code'] ?? $customer['code'] ?? ''));
+            if ($code !== '' && ($customer['DealerCode'] ?? $dealer['dealerCode']) === $dealer['dealerCode']) {
+                $customers[$code] = $customer;
+            }
+        }
+        $total = $response['meta']['total_rows'] ?? null;
+        if (!$rows || count($customers) === $countBefore
+            || ($total !== null ? count($customers) >= $total : count($rows) < $params['PageRows'])) {
+            break;
+        }
+    }
+    $customers = array_values($customers);
+    $_SESSION['dealer_customer_scope'][$key] = [
+        'stored_at' => time(),
+        'customers' => $customers
+    ];
+    return $requestCustomers[$key] = $customers;
+}
+
+/** Build a bound SQL condition that cannot escape the selected dealer's customers. */
+function selectedDealerCustomerCondition(string $column, array &$params, ?string $requested = null, string $prefix = 'dealer_customer'): string {
+    $customers = getSelectedDealerCustomers();
+    $codes = [];
+    foreach ($customers as $customer) {
+        $code = trim((string)($customer['Code'] ?? $customer['code'] ?? ''));
+        if ($code !== '') {
+            $codes[$code] = true;
+        }
+    }
+
+    $requested = trim((string)$requested);
+    if ($requested !== '') {
+        if (!isset($codes[$requested])) {
+            throw new InvalidArgumentException('Customer is not part of the selected dealer');
+        }
+        $token = ':' . $prefix;
+        $params[$token] = $requested;
+        return "{$column} = {$token}";
+    }
+
+    if (!$codes) {
+        return '1 = 0';
+    }
+    $tokens = [];
+    foreach (array_keys($codes) as $index => $code) {
+        $token = ':' . $prefix . '_' . $index;
+        $tokens[] = $token;
+        $params[$token] = $code;
+    }
+    return "{$column} IN (" . implode(',', $tokens) . ')';
+}
+
+function requireSelectedDealerCustomer(string $customerCode): void {
+    $params = [];
+    selectedDealerCustomerCondition('customer_code', $params, $customerCode, 'required_customer');
+}
+
+/**
+ * Apply the request's saved dealer to filters and credentials together.
+ */
+function scopeDashboardMpsPayload(array $payload, $userId): array {
+    if (!$userId) {
+        return $payload;
+    }
+    $dealer = getSelectedDealer($userId);
+    $payload['params'] = scopeMpsParamsToDealer($payload['params'] ?? [], $dealer, (string)$payload['action']);
+    $profile = $dealer['profile'];
     if ($profile) {
         $payload['auth'] = [
             'username' => $profile['mpsUsername'] ?? null,
@@ -421,6 +619,23 @@ function queryMpsApi($action, $params, $userId = null, $dealerCode = null) {
             'client_id' => $profile['mpsClientId'] ?? null,
             'client_secret' => !empty($profile['mpsClientSecretEnc']) ? decryptSecret($profile['mpsClientSecretEnc']) : null,
         ];
+        if (in_array(null, $payload['auth'], true) || in_array('', $payload['auth'], true)) {
+            throw new RuntimeException('The selected dealer needs a complete MPS Monitor credential profile.');
+        }
+    }
+
+    return $payload;
+}
+
+function encodeDashboardMpsPayload(array $payload, $dealerCode = null): string {
+    return json_encode(scopeDashboardMpsPayload($payload, $_SESSION['user_id'] ?? null), JSON_THROW_ON_ERROR);
+}
+
+function queryMpsApi($action, $params, $userId = null, $dealerCode = null) {
+    $payload = scopeDashboardMpsPayload(['action' => $action, 'params' => $params], $userId ?? ($_SESSION['user_id'] ?? null));
+    $timeout = defined('MPSM_REPORT_DEADLINE') ? min(20, MPSM_REPORT_DEADLINE - microtime(true)) : 20;
+    if ($timeout <= 0) {
+        throw new RuntimeException('The selected dealer report took too long to load.', 503);
     }
 
     $context = stream_context_create([
@@ -428,12 +643,15 @@ function queryMpsApi($action, $params, $userId = null, $dealerCode = null) {
             'method' => 'POST',
             'header' => 'Content-Type: application/json',
             'content' => json_encode($payload),
-            'timeout' => 20,
+            'timeout' => $timeout,
             'ignore_errors' => true
         ]
     ]);
 
-    $response = @file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $response = @file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
+    if (defined('MPSM_REPORT_DEADLINE') && microtime(true) >= MPSM_REPORT_DEADLINE) {
+        throw new RuntimeException('The selected dealer report took too long to load.', 503);
+    }
     if ($response === false) {
         throw new Exception('Failed to contact mps-api backend');
     }
@@ -572,7 +790,7 @@ function getSystemHealth() {
     try {
         $checkStart = microtime(true);
         $context = stream_context_create(['http' => ['timeout' => 5]]);
-        $response = @file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/?action=Ping', false, $context);
+        $response = @file_get_contents('http://127.0.0.1:8790/mps-api/?action=Ping', false, $context);
         $checkDuration = round((microtime(true) - $checkStart) * 1000, 2);
 
         if ($response !== false) {
@@ -742,6 +960,7 @@ define('CACHE_DIR', __DIR__ . '/api/cache/');
  * @return mixed|null Cached data or null if not found/expired
  */
 function cacheGet($key) {
+    $key = selectedDealerCacheKey($key);
     $cacheFile = CACHE_DIR . $key . '.json';
 
     if (!file_exists($cacheFile)) {
@@ -775,7 +994,7 @@ function cacheStore($key, $data, $ttl = 3600) {
         mkdir(CACHE_DIR, 0755, true);
     }
 
-    $cacheFile = CACHE_DIR . $key . '.json';
+    $cacheFile = CACHE_DIR . selectedDealerCacheKey($key) . '.json';
 
     $cacheData = [
         'data' => $data,
@@ -792,10 +1011,18 @@ function cacheStore($key, $data, $ttl = 3600) {
  * @param string $pattern Cache key or pattern (e.g., 'devices*')
  */
 function cacheClear($pattern = '*') {
-    $files = glob(CACHE_DIR . $pattern . '.json');
+    $files = glob(CACHE_DIR . selectedDealerCacheKey($pattern) . '.json');
     foreach ($files as $file) {
         @unlink($file);
     }
+}
+
+function selectedDealerCacheKey(string $key): string {
+    if (empty($_SESSION['user_id'])) {
+        return $key;
+    }
+    $dealer = getSelectedDealer((int)$_SESSION['user_id']);
+    return 'dealer-' . hash('sha256', serialize([$_SESSION['user_id'], $dealer])) . '-' . $key;
 }
 
 /**
@@ -930,6 +1157,16 @@ function logDeviceCrudAction(string $action, array $context, ?array $response, s
  * @return array|null Response data or null on failure
  */
 function callMPSQuery($action, $params = []) {
+    if (!empty($_SESSION['user_id'])) {
+        try {
+            $response = queryMpsApi($action, $params, (int)$_SESSION['user_id']);
+            return $response['data'] ?? [];
+        } catch (Throwable $error) {
+            error_log("MPS query failed ($action): " . $error->getMessage());
+            return null;
+        }
+    }
+
     $payload = json_encode([
         'action' => $action,
         'params' => $params
@@ -945,7 +1182,7 @@ function callMPSQuery($action, $params = []) {
         ]
     ]);
 
-    $response = @file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $response = @file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
 
     if ($response === false) {
         return null;
@@ -1263,4 +1500,9 @@ function getQueueStats(string $queue = 'default'): array {
 CHANGELOG
 2025-11-25 Codex
 - Added session configuration helper to extend cookie lifetime with secure defaults for more persistent logins across mobile/desktop.
+2026-12-02 Codex
+- Made the saved authorized dealer control vendor credentials, dealer filters, file-cache namespaces, and SQL-cache eligibility for authenticated requests.
+- Enforced a deadline on live upstream report queries to keep dashboard workers available.
+2026-12-03 Codex
+- Bypass both roster caches for an explicit retry without changing dealer scope.
 */

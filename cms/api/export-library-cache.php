@@ -10,7 +10,7 @@ require '../functions.php';
 require_once dirname(__DIR__, 2) . '/.canonical/EndpointCatalog.php';
 
 if (!defined('MPSM_EXPORT_ENDPOINT')) {
-    define('MPSM_EXPORT_ENDPOINT', 'https://mpsm.resolutionsbydesign.us/mps-api/query');
+    define('MPSM_EXPORT_ENDPOINT', 'http://127.0.0.1:8790/mps-api/query');
 }
 
 const EXPORT_CACHE_DIR = __DIR__ . '/../cache/exports';
@@ -90,32 +90,35 @@ function ensureCacheDir(string $dir): void
 
 function getCustomerCodePreference(): string
 {
-    if (isset($_GET['customerCode']) && $_GET['customerCode'] !== '') {
-        return trim((string)$_GET['customerCode']);
+    $prefs = getUserPreferences($_SESSION['user_id']);
+    $code = trim((string)($_GET['customerCode'] ?? $prefs['customerCode'] ?? ''));
+    if ($code === '') {
+        jsonError('Select a customer before opening the export library.', 400);
     }
-
-    if (isset($_SESSION['user_id'])) {
-        $prefs = getUserPreferences($_SESSION['user_id']);
-        if (!empty($prefs['customerCode'])) {
-            return $prefs['customerCode'];
-        }
+    try {
+        requireSelectedDealerCustomer($code);
+    } catch (InvalidArgumentException $error) {
+        jsonError($error->getMessage(), 403);
+    } catch (Throwable $error) {
+        jsonError('Selected dealer customer scope unavailable.', 502);
     }
-
-    return defined('DEFAULT_CUSTOMER_CODE') ? DEFAULT_CUSTOMER_CODE : '';
+    return $code;
 }
 
 function getDealerContext(): array
 {
-    return [
-        'dealerCode' => defined('DEFAULT_DEALER_CODE') ? DEFAULT_DEALER_CODE : '',
-        'dealerId' => defined('DEFAULT_DEALER_ID') ? DEFAULT_DEALER_ID : '',
-    ];
+    return getSelectedDealer();
+}
+
+function exportCacheScope(string $customerCode): string
+{
+    $dealer = getSelectedDealer();
+    return sanitizeSegment($dealer['dealerCode']) . '/' . sanitizeSegment($customerCode ?: 'default');
 }
 
 function manifestPath(string $customerCode): string
 {
-    $safeCustomer = sanitizeSegment($customerCode ?: 'default');
-    return EXPORT_CACHE_DIR . '/' . $safeCustomer . '/manifest.json';
+    return EXPORT_CACHE_DIR . '/' . exportCacheScope($customerCode) . '/manifest.json';
 }
 
 function cachedExportPath(string $customerCode, array $entry): ?string
@@ -124,8 +127,7 @@ function cachedExportPath(string $customerCode, array $entry): ?string
         return null;
     }
 
-    $safeCustomer = sanitizeSegment($customerCode ?: 'default');
-    return EXPORT_CACHE_DIR . '/' . $safeCustomer . '/' . basename((string)$entry['filename']);
+    return EXPORT_CACHE_DIR . '/' . exportCacheScope($customerCode) . '/' . basename((string)$entry['filename']);
 }
 
 function hasCachedExportFile(string $customerCode, ?array $entry): bool
@@ -171,7 +173,7 @@ function parseStatusCode(array $headers): int
  */
 function dispatchExport(string $action, array $params): array
 {
-    $requestBody = json_encode(['action' => $action, 'params' => $params], JSON_UNESCAPED_SLASHES);
+    $requestBody = encodeDashboardMpsPayload(['action' => $action, 'params' => $params]);
     if ($requestBody === false) {
         throw new Exception('Failed to encode request payload.');
     }
@@ -281,7 +283,7 @@ function saveFileToCache(string $customerCode, string $action, array $filePayloa
 {
     $safeAction = sanitizeSegment($action);
     $safeCustomer = sanitizeSegment($customerCode ?: 'default');
-    $cacheDir = EXPORT_CACHE_DIR . '/' . $safeCustomer;
+    $cacheDir = EXPORT_CACHE_DIR . '/' . exportCacheScope($customerCode);
     ensureCacheDir($cacheDir);
 
     $extension = guessExtension($filePayload['name'] ?? null, $filePayload['content_type'] ?? null, $format);
@@ -597,4 +599,6 @@ switch ($action) {
 CHANGELOG
 2025-11-25 Codex
 - Added export library caching API with list/download/refresh actions, 24h TTL, and CLI/cron support to prefetch export files for on-demand downloads.
+2026-12-02 Codex
+- Scoped export parameters and cache directories to the authorized selected dealer.
 */

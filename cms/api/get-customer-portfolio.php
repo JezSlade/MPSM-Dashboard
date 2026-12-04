@@ -8,14 +8,9 @@
 require '../config.php';
 require '../functions.php';
 
-// Auth bypass: Allow secret parameter for programmatic access
-$bypassSecret = 'DEALER_API_2025';
-$providedSecret = $_GET['secret'] ?? $_POST['secret'] ?? '';
-$authBypassed = ($providedSecret === $bypassSecret);
-
-if (!$authBypassed) {
-    requireAuth();
-}
+requireAuth();
+session_write_close();
+define('MPSM_REPORT_DEADLINE', microtime(true) + 12);
 
 $forceRefresh = isset($_GET['force']) && $_GET['force'] === '1';
 $source = 'live_api';
@@ -46,7 +41,7 @@ try {
     }
 
     $pdo = getDatabase();
-    $cacheDeviceCount = getCachedDeviceCount($pdo);
+    $cacheDeviceCount = selectedDealerOwnsDatabaseCache($pdo) ? getCachedDeviceCount($pdo) : 0;
 
     // Build fresh portfolio (prefer cache when populated)
     if (!$forceRefresh && $cacheDeviceCount > 0) {
@@ -74,14 +69,15 @@ try {
 
 } catch (Exception $e) {
     error_log("Customer Portfolio Error: " . $e->getMessage());
-    jsonError("Failed to generate customer portfolio: " . $e->getMessage());
+    jsonError("Failed to generate customer portfolio: " . $e->getMessage(), $e->getCode() === 503 ? 503 : 500);
 }
 
 function buildCustomerPortfolioLive(int $limit) {
     $pdo = getDatabase();
+    $cacheTableExists = selectedDealerOwnsDatabaseCache($pdo);
 
     // Fetch all customers from API
-    $customersResponse = fetchAllCustomers();
+    $customersResponse = getSelectedDealerCustomers();
 
     $portfolio = [];
 
@@ -101,7 +97,6 @@ function buildCustomerPortfolioLive(int $limit) {
         $metrics = fetchCustomerDashboardMetrics($customerCode);
 
         // Check if cache table exists and has data for this customer
-        $cacheTableExists = checkTableExists($pdo, 'mpsm_cache_devices');
         $dbMetrics = [
             'offlineDevices' => 0,
             'ghostDevices' => 0,
@@ -255,7 +250,7 @@ function buildCustomerPortfolioFromCache($pdo, int $limit) {
             $panelStmt = $pdo->prepare("
                 SELECT COUNT(*) as count
                 FROM mpsm_panel_messages pm
-                INNER JOIN mpsm_cache_devices cd ON pm.device_serial = cd.serial_number
+                INNER JOIN mpsm_cache_devices cd ON pm.device_serial = cd.serial_number AND pm.customer_code = cd.customer_code
                 WHERE cd.customer_code = :customerCode
                   AND pm.received_at >= NOW() - INTERVAL 24 HOUR
             ");
@@ -307,33 +302,11 @@ function buildCustomerPortfolioFromCache($pdo, int $limit) {
     return $portfolio;
 }
 
-function fetchAllCustomers() {
-    $dealerCode = DEFAULT_DEALER_CODE;
-
-    // Use callMPSQuery to fetch customers directly from MPS API
-    $customers = callMPSQuery('Customer/GetCustomers', [
-        'DealerCode' => $dealerCode,
-        'FilterDealerCodes' => [$dealerCode],
-        'PageNumber' => 1,
-        'PageRows' => 1000,
-        'SortColumn' => 'Code'
-    ]);
-
-    if (!$customers || !is_array($customers)) {
-        return [];
-    }
-
-    return $customers;
-}
-
 function fetchCustomerDashboardMetrics($customerCode) {
-    $dealerCode = DEFAULT_DEALER_CODE;
-
-    // Use callMPSQuery to fetch dashboard directly from MPS API
-    $dashboard = callMPSQuery('CustomerDashboard/Get', [
+    $dashboard = queryMpsApi('CustomerDashboard/Get', [
         'Code' => $customerCode,
-        'DealerCode' => $dealerCode
-    ]);
+        'DealerCode' => getSelectedDealer()['dealerCode']
+    ])['data'] ?? [];
 
     if (!$dashboard || !is_array($dashboard)) {
         return [
@@ -488,7 +461,7 @@ function fetchCustomerDatabaseMetrics($pdo, $customerCode) {
         $stmt = $pdo->prepare("
             SELECT COUNT(*) as count
             FROM mpsm_panel_messages pm
-            INNER JOIN mpsm_cache_devices cd ON pm.device_serial = cd.serial_number
+            INNER JOIN mpsm_cache_devices cd ON pm.device_serial = cd.serial_number AND pm.customer_code = cd.customer_code
             WHERE cd.customer_code = :customerCode
             AND pm.received_at >= NOW() - INTERVAL 24 HOUR
         ");
@@ -629,4 +602,6 @@ CHANGELOG
 - Added cache-first path to serve portfolio from mpsm_cache_devices when populated, falling back to live API only when empty or forced; cached payload now records its source.
 - Derived portfolio metrics from cache (offline/ghost/missing assets, duplicate IPs, panel errors) while defaulting connector/alert counts to zero when absent from cache to avoid blocking the UI.
 - Improved resiliency of cached responses by including cache_source metadata and keeping the TTL guard.
+2026-12-02 Codex
+- Limited SQL portfolio reads and the automatically dealer-namespaced response cache to the selected dealer.
 */

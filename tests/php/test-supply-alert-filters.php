@@ -36,6 +36,33 @@ if ($all['ManageOption'] !== null || $current['SupplyType'] !== 'Toner') {
     exit(1);
 }
 
+$statusParams = buildOverPeriodDeviceListParams('D1', 'DEALER-ID', 'C1', 2);
+if (($statusParams['CommunicationStatus'] ?? null) !== 'OverPeriod'
+    || ($statusParams['FilterDealerCodes'] ?? null) !== ['D1']
+    || ($statusParams['FilterDealerId'] ?? null) !== 'DEALER-ID'
+    || ($statusParams['FilterCustomerCodes'] ?? null) !== ['C1']
+    || ($statusParams['PageNumber'] ?? null) !== 2
+    || ($statusParams['pageNumber'] ?? null) !== 2
+    || ($statusParams['PageRows'] ?? null) !== 500
+    || ($statusParams['pageRows'] ?? null) !== 500) {
+    fwrite(STDERR, "Over-period device request must preserve dealer/customer scope and both pagination casings.\n");
+    exit(1);
+}
+
+$filteredByStatus = excludeTonerAlertsForDevices([
+    ['DeviceId' => 'offline-id', 'CustomerCode' => 'UNCG', 'SerialNumber' => 'VNB3B06177'],
+    ['CustomerCode' => 'UNCG', 'SerialNumber' => 'SERIAL-FALLBACK'],
+    ['CustomerCode' => 'OTHER', 'SerialNumber' => 'SERIAL-FALLBACK'],
+    ['DeviceId' => 'live-id', 'CustomerCode' => 'UNCG', 'SerialNumber' => 'LIVE'],
+], [
+    ['Id' => 'offline-id', 'CustomerCode' => 'UNCG', 'SerialNumber' => 'VNB3B06177'],
+    ['CustomerCode' => 'UNCG', 'SerialNumber' => 'SERIAL-FALLBACK'],
+]);
+if (array_column($filteredByStatus, 'SerialNumber') !== ['SERIAL-FALLBACK', 'LIVE']) {
+    fwrite(STDERR, "Over-period filtering must use device ID first and customer-scoped serial fallback.\n");
+    exit(1);
+}
+
 $active = ['SupplyType' => 'Toner', 'ActualResidualPercentage' => 25];
 $cases = [
     [['SupplyType' => 'Toner', 'ActualResidualPercentage' => 0], true, 'empty toner'],
@@ -77,6 +104,16 @@ if (tonerMaintenanceOpenedDate($history, 'Yellow') !== null) {
 }
 if (tonerMaintenanceOpenedDate($history, 'Magenta') !== '2026-04-01T08:00:00Z') {
     fwrite(STDERR, "Nested panel configuration descriptions must identify toner color.\n");
+    exit(1);
+}
+
+$openedDates = tonerMaintenanceOpenedDates($history);
+if (($openedDates['cyan'] ?? null) !== '2026-03-10T08:00:00Z'
+    || ($openedDates['black'] ?? null) !== '2025-12-01T08:00:00Z'
+    || ($openedDates['magenta'] ?? null) !== '2026-04-01T08:00:00Z'
+    || isset($openedDates['yellow'])
+    || oldestTonerAlertOpenedDate(array_values($openedDates)) !== '2025-12-01T08:00:00Z') {
+    fwrite(STDERR, "Device age must use the oldest opening among active toner alerts only.\n");
     exit(1);
 }
 
@@ -134,6 +171,69 @@ if (array_column($sortable, 'SerialNumber') !== ['OLD', 'NEW', 'NO-DATE']) {
     exit(1);
 }
 
+$groupedSortable = [
+    [
+        'SerialNumber' => 'NEW',
+        'ProductBrand' => 'Ricoh',
+        'ProductModel' => 'M 320',
+        'TonerEquipmentId' => 'E10',
+        'TonerLocation' => 'West',
+        'SupplyRecordOpenedDate' => '2026-03-20T08:00:00Z',
+        'TonerAlerts' => [['Percentage' => 5]],
+    ],
+    [
+        'SerialNumber' => 'OLD',
+        'ProductBrand' => 'HP',
+        'ProductModel' => 'M404',
+        'TonerEquipmentId' => 'E2',
+        'TonerLocation' => 'East',
+        'AlertOpenedDate' => '2026-03-10T08:00:00Z',
+        'TonerAlerts' => [['Percentage' => 1], ['Percentage' => 9]],
+    ],
+    [
+        'SerialNumber' => 'NO-DATE',
+        'ProductModel' => 'Unknown',
+        'TonerAlerts' => [['Percentage' => null]],
+    ],
+];
+sortGroupedTonerDevices($groupedSortable, 'daysOpen', 'desc');
+if (array_column($groupedSortable, 'SerialNumber') !== ['OLD', 'NEW', 'NO-DATE']) {
+    fwrite(STDERR, "Days Open descending must put the oldest grouped alert first and missing dates last.\n");
+    exit(1);
+}
+sortGroupedTonerDevices($groupedSortable, 'daysOpen', 'asc');
+if (array_column($groupedSortable, 'SerialNumber') !== ['NEW', 'OLD', 'NO-DATE']) {
+    fwrite(STDERR, "Days Open ascending must put the newest grouped alert first and missing dates last.\n");
+    exit(1);
+}
+sortGroupedTonerDevices($groupedSortable, 'equipmentId', 'asc');
+if (array_column($groupedSortable, 'SerialNumber') !== ['OLD', 'NEW', 'NO-DATE']) {
+    fwrite(STDERR, "Equipment IDs must use natural ascending order with missing values last.\n");
+    exit(1);
+}
+sortGroupedTonerDevices($groupedSortable, 'toner', 'asc');
+if (array_column($groupedSortable, 'SerialNumber') !== ['OLD', 'NEW', 'NO-DATE']) {
+    fwrite(STDERR, "Toner sorting must use the lowest active cartridge percentage.\n");
+    exit(1);
+}
+if (normalizeTonerDeviceSort('not-a-column', 'sideways') !== ['daysOpen', 'desc']) {
+    fwrite(STDERR, "Grouped sort input must fall back to the safe default.\n");
+    exit(1);
+}
+
+$historyCases = [
+    [['Code' => '801', 'Description' => 'Tray empty', 'Closed' => '2026-11-20T10:00:00Z'], true],
+    [['Code' => '1104', 'Description' => 'Black toner almost empty', 'Closed' => '2026-11-20T10:00:00Z'], false],
+    [['Code' => '99', 'Description' => 'Waste toner full', 'Closed' => '2026-11-20T10:00:00Z'], true],
+    [['Code' => '801', 'Description' => 'Tray empty', 'Closed' => null], false],
+];
+foreach ($historyCases as [$alert, $expectedHistory]) {
+    if (isClosedNonTonerAlert($alert) !== $expectedHistory) {
+        fwrite(STDERR, "Closed non-toner alert history filtering failed.\n");
+        exit(1);
+    }
+}
+
 $panelHistory = [
     ['maintenance_alert_code' => '1104', 'received_at' => '2025-12-01 08:00:00', 'panel_configuration' => 'Black toner almost empty', 'payload' => '{}'],
     ['maintenance_alert_code' => '1101', 'received_at' => '2026-03-20 08:00:00', 'panel_configuration' => 'Cyan toner empty', 'payload' => '{}'],
@@ -185,7 +285,8 @@ if ($display['TonerColor'] !== 'black 2' || $display['TonerEquipmentId'] !== 'A1
     || $display['TonerReadingDate'] !== $initialDate
     || tonerAlertDate('0001-01-01T00:00:00Z') !== null
     || tonerPanelEventOpenedDate($panelHistory, '3') !== '2026-03-20 08:00:00'
-    || array_map('normalizeTonerColor', ['2', '3', '4', '5']) !== ['black', 'cyan', 'magenta', 'yellow']) {
+    || array_map('normalizeTonerColor', ['2', '3', '4', '5']) !== ['black', 'cyan', 'magenta', 'yellow']
+    || normalizeTonerColor('black 2') !== 'black') {
     fwrite(STDERR, "Color slots, structured asset IDs, date provenance and vendor colors must remain accurate.\n");
     exit(1);
 }
@@ -206,8 +307,11 @@ $groups = groupTonerAlertsByDevice($toGroup);
 if (count($groups) !== 7
     || $groups[0]['DeviceId'] !== 'one'
     || ($groups[0]['SupplyRecordOpenedDate'] ?? null) !== $initialDate
+    || ($groups[0]['AlertOpenedDate'] ?? null) !== '2026-03-18T08:00:00Z'
     || array_column($groups[0]['TonerAlerts'], 'TonerColor') !== ['magenta', 'cyan']
-    || array_column($groups[0]['TonerAlerts'], 'Percentage') !== [7, 0]) {
+    || array_column($groups[0]['TonerAlerts'], 'Percentage') !== [7, 0]
+    || array_column($groups[0]['TonerAlerts'], 'AlertOpenedDate') !== [null, '2026-03-18T08:00:00Z']
+    || array_column($groups[0]['TonerAlerts'], 'SupplyRecordOpenedDate') !== [$initialDate, null]) {
     fwrite(STDERR, "Group only alerts with the same device identity and preserve age order and every toner reading.\n");
     exit(1);
 }
@@ -226,4 +330,12 @@ CHANGELOG
 2026-11-28 Codex
 - Cover strict opening-date evidence and separate reading-time ordering.
 - Validate low-history intervals, replacements, missing levels, and long telemetry gaps.
+2026-11-29 Codex
+- Cover oldest-active device age, grouped date preservation, and spaced black slots.
+- Verify grouped cartridges retain supply-record dates for oldest-current-alert fallback ages.
+2026-11-30 Codex
+- Cover grouped Days Open, natural text, toner percentage, missing-value, and input-normalization sorting.
+- Cover closed-alert history filtering without hiding waste-toner maintenance events.
+2026-11-30 Codex
+- Cover over-period request scoping, pagination override, and exact alert exclusion.
 */
