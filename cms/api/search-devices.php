@@ -13,7 +13,12 @@ requireAuth();
 set_time_limit(30);
 ini_set('max_execution_time', '30');
 
-$query = $_GET['query'] ?? '';
+$query = trim((string)($_GET['query'] ?? ''));
+$dealer = getSelectedDealer((int)$_SESSION['user_id']);
+$dealerCode = $dealer['dealerCode'];
+$dealerId = $dealer['dealerId'];
+$customerCode = trim((string)($_GET['customerCode'] ?? ''));
+$query = substr($query, 0, 150);
 
 if (empty($query) || strlen($query) < 2) {
     jsonSuccess([
@@ -25,30 +30,38 @@ if (empty($query) || strlen($query) < 2) {
     exit;
 }
 
-function searchCache(PDO $pdo, string $query, int $limit = 25): array
+function searchCache(PDO $pdo, string $query, string $customerCode = '', int $limit = 25): array
 {
     $prefix = DB_PREFIX;
     $like = '%' . $query . '%';
+    $customerFilter = $customerCode === '' ? '' : 'AND customer_code = :customerCode';
 
     $sql = "
         SELECT
             device_data,
             is_uninstalled
         FROM {$prefix}cache_devices
-        WHERE serial_number LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.EquipmentId')) LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.EquipmentID')) LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.DeviceEquipmentId')) LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.DeviceEquipmentID')) LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.AssetNumber')) LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.ExternalIdentifier')) LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.Product.Model')) LIKE :like
-           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.IpAddress')) LIKE :like
+        CROSS JOIN (SELECT :like AS pattern, :exact AS exact_serial) AS search_term
+        WHERE (serial_number LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.EquipmentId')) LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.EquipmentID')) LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.DeviceEquipmentId')) LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.DeviceEquipmentID')) LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.AssetNumber')) LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.ExternalIdentifier')) LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.Product.Model')) LIKE search_term.pattern
+           OR JSON_UNQUOTE(JSON_EXTRACT(device_data, '$.IpAddress')) LIKE search_term.pattern)
+        {$customerFilter}
+        ORDER BY CASE WHEN UPPER(serial_number) = UPPER(search_term.exact_serial) THEN 0 ELSE 1 END, serial_number
         LIMIT :limit
     ";
 
     $stmt = $pdo->prepare($sql);
     $stmt->bindValue(':like', $like, PDO::PARAM_STR);
+    $stmt->bindValue(':exact', $query, PDO::PARAM_STR);
+    if ($customerCode !== '') {
+        $stmt->bindValue(':customerCode', $customerCode, PDO::PARAM_STR);
+    }
     $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
     $stmt->execute();
 
@@ -67,56 +80,26 @@ function searchCache(PDO $pdo, string $query, int $limit = 25): array
     return $devices;
 }
 
-function searchUpstream(string $query): array
+function searchUpstream(string $query, string $dealerCode, string $dealerId, string $customerCode): array
 {
-    $payload = json_encode([
-        'action' => 'Device/List',
-        'params' => [
-            'FilterDealerId' => DEFAULT_DEALER_ID,
-            'FilterCustomerCodes' => null,
-            'ProductBrand' => null,
-            'ProductModel' => null,
-            'OfficeId' => null,
-            'Status' => null,
-            'FilterText' => $query,
-            'PageNumber' => 1,
-            'PageRows' => 100,
-            'SortColumn' => 'Id',
-            'SortOrder' => 0
-        ]
-    ]);
-
-    $context = stream_context_create([
-        'http' => [
-            'method' => 'POST',
-            'header' => 'Content-Type: application/json',
-            'content' => $payload,
-            'timeout' => 20,
-            'ignore_errors' => true
-        ]
-    ]);
-
     $startTime = microtime(true);
-    $response = @file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $params = [
+        'FilterDealerCodes' => [$dealerCode],
+        'SerialNumber' => $query,
+        'PageNumber' => 1,
+        'PageRows' => 25,
+        'SortColumn' => 'SerialNumber',
+        'SortOrder' => 'Asc',
+    ];
+    if ($dealerId !== '') {
+        $params['FilterDealerId'] = $dealerId;
+    }
+    if ($customerCode !== '') {
+        $params['FilterCustomerCodes'] = [$customerCode];
+    }
+    $response = queryMpsApi('Device/List', $params, $_SESSION['user_id'], $dealerCode);
     $responseTime = round((microtime(true) - $startTime) * 1000);
-
-    if ($response === false || empty($response)) {
-        $error = error_get_last();
-        throw new Exception("Failed to contact API - " . ($error['message'] ?? 'timeout or network error'));
-    }
-
-    $data = json_decode($response, true);
-    if (json_last_error() !== JSON_ERROR_NONE) {
-        $preview = substr($response, 0, 200);
-        throw new Exception("Invalid API response format (JSON parse error) | Preview: $preview");
-    }
-
-    if (!$data || !isset($data['success']) || !$data['success']) {
-        $apiError = $data['error'] ?? 'Unknown error';
-        throw new Exception("API error: " . $apiError);
-    }
-
-    $raw = $data['data'] ?? [];
+    $raw = $response['data'] ?? [];
     if (isset($raw['Items']) && is_array($raw['Items'])) {
         $devices = $raw['Items'];
     } elseif (isset($raw['Result']) && is_array($raw['Result'])) {
@@ -126,6 +109,12 @@ function searchUpstream(string $query): array
     } else {
         $devices = [];
     }
+    usort($devices, static function (array $a, array $b) use ($query): int {
+        $aSerial = (string)($a['SerialNumber'] ?? $a['DeviceSerialNumber'] ?? '');
+        $bSerial = (string)($b['SerialNumber'] ?? $b['DeviceSerialNumber'] ?? '');
+        return (int)(strcasecmp($bSerial, $query) === 0) <=> (int)(strcasecmp($aSerial, $query) === 0)
+            ?: strnatcasecmp($aSerial, $bSerial);
+    });
 
     return [
         'devices' => $devices,
@@ -134,6 +123,9 @@ function searchUpstream(string $query): array
 }
 
 try {
+    if ($customerCode !== '') {
+        requireSelectedDealerCustomer($customerCode);
+    }
     $pdo = getDatabase();
     $started = microtime(true);
     $source = 'cache';
@@ -141,7 +133,9 @@ try {
     $cacheError = null;
 
     try {
-        $devices = searchCache($pdo, $query);
+        if (selectedDealerOwnsDatabaseCache($pdo)) {
+            $devices = searchCache($pdo, $query, $customerCode);
+        }
     } catch (Throwable $cacheEx) {
         $cacheError = $cacheEx;
         error_log("[search-devices] Cache search failed: " . $cacheEx->getMessage());
@@ -152,7 +146,7 @@ try {
     // Fallback to upstream API if cache misses or cache unavailable
     if (count($devices) === 0) {
         try {
-            $upstream = searchUpstream($query);
+            $upstream = searchUpstream($query, $dealerCode, $dealerId, $customerCode);
             $devices = $upstream['devices'] ?? [];
             $responseTime = $upstream['responseTime'] ?? $responseTime;
             $source = $cacheError ? 'api_fallback_no_cache' : 'api';
@@ -188,4 +182,10 @@ try {
 CHANGELOG
 2025-11-28 Codex
 - Reworked search to read from the local cache (mpsm_cache_devices) with JSON field matching and only fall back to the upstream API on cache misses to eliminate multi-minute waits.
+2026-11-30 Codex
+- Scope device search to the selected dealer/customer, rank exact serial matches first, and use saved dealer credentials for live fallback.
+- Include the selected dealer ID required by Device/List for non-default dealer profiles.
+- Use Device/List's dedicated serial-number filter instead of its unrelated general text filter.
+2026-12-02 Codex
+- Derived dealer scope only from the authorized saved selection and skipped a SQL cache owned by another dealer.
 */

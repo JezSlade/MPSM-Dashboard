@@ -18,6 +18,7 @@ const MPSM = (function() {
         customerCode: null,
         customerName: null,
         customers: [],
+        customerRosterDealer: null,
         customerSearchTerm: '',
         isLoadingCustomers: false,
         devices: [],
@@ -48,6 +49,9 @@ const MPSM = (function() {
     };
 
     let customerSearchTimeout = null;
+    let customerRosterRequest = 0;
+    let dashboardLoad = 0;
+    let dashboardCustomerOverride = getCustomerOverrideFromUrl();
     let cardSelection = new Set();
     let cardsInitialized = false;
     let userTableInstance = null;
@@ -56,7 +60,6 @@ const MPSM = (function() {
     let catalogSearchTimeout = null;
     let dbMonitorRefreshInterval = null;
     let adminDataPrefetched = false;
-    let alertsTabMounted = false;
 
     const CARD_LAYOUT_STORAGE_KEY = 'mpsm-dashboard-card-order';
 
@@ -748,12 +751,12 @@ const MPSM = (function() {
             await loadPreferences();
 
             if (isDashboardPage) {
-            await loadDealerOptions();
-            await loadCustomerOptions();
-            await loadDashboard();
-            applyInitialTabFromUrl();
-            prefetchAdminData().catch(error => debugLog('Prefetch failed: ' + error.message, 'warn'));
-        }
+                await loadDealerOptions();
+                await loadCustomerOptions();
+                await loadDashboard();
+                applyInitialTabFromUrl();
+                prefetchAdminData().catch(error => debugLog('Prefetch failed: ' + error.message, 'warn'));
+            }
         } catch (error) {
             showToast('Failed to initialize: ' + error.message, 'error');
         }
@@ -764,9 +767,9 @@ const MPSM = (function() {
      */
     function setupEventListeners() {
         // Tab navigation
-        document.querySelectorAll('.nav-tab').forEach(tab => {
-            tab.addEventListener('click', (e) => {
-                switchTab(e.target.dataset.tab);
+        document.querySelectorAll('.nav-tab[data-tab]').forEach(tab => {
+            tab.addEventListener('click', () => {
+                switchTab(tab.dataset.tab);
             });
         });
 
@@ -777,16 +780,8 @@ const MPSM = (function() {
         }
 
         // Refresh
-        const refreshBtn = document.getElementById('refresh-btn');
-        if (refreshBtn) {
-            refreshBtn.addEventListener('click', () => {
-                const hasDashboardView = document.getElementById('customer-header') !== null;
-                if ((state.currentTab === 'alerts' || !hasDashboardView) && window.AlertCenter && typeof window.AlertCenter.refresh === 'function') {
-                    window.AlertCenter.refresh();
-                } else if (hasDashboardView) {
-                    loadDashboard();
-                }
-            });
+        if (document.getElementById('customer-header')) {
+            document.getElementById('refresh-btn')?.addEventListener('click', retryDashboard);
         }
 
         // Logout
@@ -970,33 +965,6 @@ const MPSM = (function() {
     /**
      * Switch tabs
      */
-    function mountAlertsTab() {
-        if (!window.AlertCenter || typeof window.AlertCenter.mount !== 'function') {
-            return;
-        }
-        const alertsRoot = document.querySelector('#alerts-tab #alert-center-root');
-        if (!alertsRoot) {
-            return;
-        }
-
-        window.AlertCenter.mount({
-            root: alertsRoot,
-            customerCode: state.customerCode || '',
-            embedded: true
-        });
-        alertsTabMounted = true;
-    }
-
-    function unmountAlertsTab() {
-        if (!alertsTabMounted) {
-            return;
-        }
-        if (window.AlertCenter && typeof window.AlertCenter.unmount === 'function') {
-            window.AlertCenter.unmount();
-        }
-        alertsTabMounted = false;
-    }
-
     function switchTab(tabName) {
         state.currentTab = tabName;
 
@@ -1007,12 +975,6 @@ const MPSM = (function() {
         document.querySelectorAll('.tab-content').forEach(content => {
             content.classList.toggle('active', content.id === tabName + '-tab');
         });
-
-        if (tabName === 'alerts') {
-            mountAlertsTab();
-        } else {
-            unmountAlertsTab();
-        }
 
         if (tabName === 'admin') {
             loadVisitorLogs();
@@ -1045,7 +1007,7 @@ const MPSM = (function() {
      */
     function updateThemeIcon() {
         const icon = document.querySelector('#theme-toggle i');
-        icon.className = state.theme === 'light' ? 'fas fa-moon' : 'fas fa-sun';
+        if (icon) icon.className = state.theme === 'light' ? 'fas fa-moon' : 'fas fa-sun';
     }
 
     function getCustomerOverrideFromUrl() {
@@ -1063,12 +1025,12 @@ const MPSM = (function() {
     function applyInitialTabFromUrl() {
         try {
             const params = new URLSearchParams(window.location.search || '');
-            let tab = (params.get('tab') || '').trim();
+            const tab = (params.get('tab') || '').trim();
             if (!tab) {
                 return;
             }
 
-            const topLevelTabs = new Set(['dashboard', 'alerts', 'admin']);
+            const topLevelTabs = new Set(['dashboard', 'admin']);
             if (topLevelTabs.has(tab)) {
                 switchTab(tab);
                 return;
@@ -1078,27 +1040,6 @@ const MPSM = (function() {
                 switchTab('admin');
                 switchAdminSection('tools');
                 return;
-            }
-            if (tab === 'rules') {
-                tab = 'notifications';
-            }
-
-            const alertCenterTabs = new Set(['notifications', 'panel', 'definitions', 'statistics']);
-            if (alertCenterTabs.has(tab)) {
-                switchTab('alerts');
-                if (window.AlertCenter && typeof window.AlertCenter.mount === 'function') {
-                    const alertsRoot = document.querySelector('#alerts-tab #alert-center-root');
-                    if (alertsRoot) {
-                        window.AlertCenter.mount({
-                            root: alertsRoot,
-                            initialTab: tab,
-                            customerCode: state.customerCode || '',
-                            useUrlParams: true,
-                            embedded: true
-                        });
-                        alertsTabMounted = true;
-                    }
-                }
             }
         } catch (error) {
             debugLog('Failed to apply initial tab from URL: ' + error.message, 'warn');
@@ -1122,23 +1063,11 @@ const MPSM = (function() {
             const prefs = data.preferences;
             state.dealerCode = prefs.dealerCode || 'NY06AGDWUQ';
             state.dealerId = prefs.dealerId || 'SZ13qRwU5GtFLj0i_CbEgQ2';
-            state.customerCode = prefs.customerCode || 'W9OPXL0YDK';
-            state.customerName = prefs.customerName || 'CAPE FEAR VALLEY MED CTR.';
+            state.customerCode = prefs.customerCode ?? '';
+            state.customerName = prefs.customerName ?? '';
             state.theme = prefs.theme || 'light';
             state.dealerProfiles = Array.isArray(prefs.dealerProfiles) ? prefs.dealerProfiles : [];
             renderDealerProfileList();
-
-            const urlOverride = getCustomerOverrideFromUrl();
-            if (urlOverride && urlOverride.customerCode) {
-                state.customerCode = urlOverride.customerCode;
-                if (urlOverride.customerName) {
-                    state.customerName = urlOverride.customerName;
-                }
-                savePreference('customerCode', state.customerCode);
-                if (urlOverride.customerName) {
-                    savePreference('customerName', state.customerName);
-                }
-            }
 
             const serverLayout = sanitizeCardOrder(Array.isArray(prefs.cards) ? prefs.cards : []);
 
@@ -1795,6 +1724,7 @@ const MPSM = (function() {
         const initialOrder = state.cards.length ? state.cards.slice() : Array.from(cardSelection);
 
         if (!cardsInitialized) {
+            document.getElementById('dashboard-card-container').style.display = 'none';
             CardManager.init({
                 container: '#dashboard-card-container',
                 preferencesProvider: () => ({ cards: initialOrder }),
@@ -1807,13 +1737,6 @@ const MPSM = (function() {
             cardSelection = new Set(state.cards);
         }
 
-        if (typeof CardManager !== 'undefined' && typeof CardManager.setContext === 'function') {
-            CardManager.setContext({
-                dealerCode: state.dealerCode,
-                dealerId: state.dealerId,
-                customerCode: state.customerCode
-            });
-        }
 
         const desiredOrder = state.cards.length ? state.cards.slice() : Array.from(cardSelection);
         if (desiredOrder.length) {
@@ -1833,8 +1756,7 @@ const MPSM = (function() {
      */
     async function savePreference(key, value) {
         try {
-            const prefs = {};
-            prefs[key] = value;
+            const prefs = typeof key === 'object' ? key : { [key]: value };
 
             const response = await fetch('api/save-preferences.php', {
                 method: 'POST',
@@ -1847,9 +1769,10 @@ const MPSM = (function() {
             if (!data.success) {
                 throw new Error(data.error);
             }
-
+            return true;
         } catch (error) {
             console.error('Failed to save preference:', error);
+            return false;
         }
     }
 
@@ -1921,22 +1844,15 @@ const MPSM = (function() {
             return;
         }
 
-        state.dealerCode = code;
-        state.dealerId = select.selectedOptions[0]?.dataset.dealerId || state.dealerId;
-
-        const dealerIdInput = document.getElementById('dealer-id');
-        if (dealerIdInput) {
-            dealerIdInput.value = state.dealerId || '';
+        select.disabled = true;
+        if (await savePreference('dealerCode', code)) {
+            window.refreshDealerPages?.();
+            window.location.replace(window.location.pathname);
+            return;
         }
-
-        // Customer list is scoped to the selected dealership - the old active
-        // customer belongs to the previous dealer, so switch to this one's
-        // first customer rather than leaving the stale selection in place.
-        await loadCustomerOptions();
-        const firstCustomer = (state.customers || [])[0];
-        if (firstCustomer) {
-            handleCustomerSelection({ target: { value: firstCustomer.Code } });
-        }
+        select.value = state.dealerCode;
+        select.disabled = false;
+        showToast('Could not switch dealerships.', 'error');
     }
 
     /**
@@ -2026,14 +1942,17 @@ const MPSM = (function() {
     /**
      * Load customers for the selector
      */
-    async function loadCustomerOptions(searchTerm = '') {
+    async function loadCustomerOptions(searchTerm = '', refresh = false) {
         const select = document.getElementById('customer-select');
         if (!select) {
             return;
         }
 
         const shouldFilter = searchTerm && searchTerm.length >= 2;
-        const params = new URLSearchParams({ dealerCode: state.dealerCode || '' });
+        const dealerCode = state.dealerCode;
+        const request = ++customerRosterRequest;
+        const params = new URLSearchParams({ dealerCode: dealerCode || '' });
+        if (refresh) params.set('refresh', '1');
         if (shouldFilter) {
             params.set('search', searchTerm);
         }
@@ -2052,15 +1971,20 @@ const MPSM = (function() {
                 throw new Error(data.error);
             }
 
-            state.customers = Array.isArray(data.customers) ? data.customers : [];
-            populateCustomerSelect();
-
+            if (request !== customerRosterRequest || dealerCode !== state.dealerCode) return;
+            state.customers = Array.isArray(data.customers) ? data.customers.filter(customer => customer?.Code) : [];
+            state.customerRosterDealer = dealerCode;
         } catch (error) {
+            if (request !== customerRosterRequest || dealerCode !== state.dealerCode) return;
+            state.customers = [];
+            state.customerRosterDealer = null;
             debugLog('Failed to load customers: ' + error.message, 'error');
             showToast('Failed to load customers: ' + error.message, 'error');
-            populateCustomerSelect();
         } finally {
-            state.isLoadingCustomers = false;
+            if (request === customerRosterRequest) {
+                state.isLoadingCustomers = false;
+                populateCustomerSelect();
+            }
         }
     }
 
@@ -2132,8 +2056,9 @@ const MPSM = (function() {
             return;
         }
 
-        const selected = (state.customers || []).find(customer => customer.Code === code);
-        const description = selected ? (selected.Description || '') : '';
+        const selected = state.customers.find(customer => customer.Code === code);
+        if (!selected || state.customerRosterDealer !== state.dealerCode) return;
+        const description = selected.Description || '';
 
         const codeInput = document.getElementById('customer-code');
         const nameInput = document.getElementById('customer-name');
@@ -2157,20 +2082,10 @@ const MPSM = (function() {
         state.alertsTotal = 0;
         state.connectorsTotal = 0;
 
-        if (typeof CardManager !== 'undefined' && typeof CardManager.setContext === 'function') {
-            CardManager.setContext({
-                dealerCode: state.dealerCode,
-                dealerId: state.dealerId,
-                customerCode: state.customerCode
-            });
-        }
 
         // Save customer preference to persist across sessions
         savePreference('customerCode', code);
         savePreference('customerName', description || state.customerName || '');
-        if (window.AlertCenter && typeof window.AlertCenter.setCustomerCode === 'function') {
-            window.AlertCenter.setCustomerCode(code);
-        }
 
         debugLog(`Customer selected: ${code}`, 'info');
         loadDashboard();
@@ -2478,21 +2393,17 @@ const MPSM = (function() {
             state.cards = sanitizedLayout.slice();
             cardSelection = new Set(state.cards);
 
-            if (typeof CardManager !== 'undefined' && typeof CardManager.setContext === 'function') {
-                CardManager.setContext({
-                    dealerCode: state.dealerCode,
-                    dealerId: state.dealerId,
-                    customerCode: state.customerCode
-                });
-            }
             if (state.cards.length) {
-                applyCardLayout(state.cards, { persist: false, syncRemote: false });
                 persistCardLayout(state.cards, false);
             }
 
             debugLog('Settings saved successfully', 'info');
             showToast('Settings saved successfully', 'success');
-            await loadDashboard();
+            if (state.customerRosterDealer === state.dealerCode) {
+                await loadDashboard();
+            } else {
+                await retryDashboard();
+            }
 
         } catch (error) {
             debugLog('Failed to save settings: ' + error.message, 'error');
@@ -2503,8 +2414,43 @@ const MPSM = (function() {
     /**
      * Load dashboard data
      */
+    async function retryDashboard() {
+        if (state.isLoadingCustomers) return;
+        await loadCustomerOptions('', true);
+        await loadDashboard();
+    }
+
     async function loadDashboard() {
+        const load = ++dashboardLoad;
         try {
+            const container = document.getElementById('customer-header');
+            const cards = document.getElementById('dashboard-card-container');
+            if (state.customerRosterDealer !== state.dealerCode || !state.customers.length) {
+                CardManager.setContext(null);
+                cards.style.display = 'none';
+                stopPanelAlertRefresh();
+                container.innerHTML = `
+                    <div class="error-state" role="status">
+                        <p>Customer list unavailable for the selected dealership.</p>
+                        <button type="button" class="btn btn-secondary">Retry customer list</button>
+                    </div>`;
+                container.querySelector('button').addEventListener('click', retryDashboard);
+                return;
+            }
+            const requested = state.customers.find(customer => customer.Code === dashboardCustomerOverride?.customerCode);
+            dashboardCustomerOverride = null;
+            const selected = requested || state.customers.find(customer => customer.Code === state.customerCode) || state.customers[0];
+            if (requested || selected.Code !== state.customerCode) {
+                state.customerCode = selected.Code;
+                state.customerName = selected.Description || '';
+                syncPreferenceInputs();
+                populateCustomerSelect();
+            }
+            if (requested) {
+                savePreference({ customerCode: state.customerCode, customerName: state.customerName });
+            }
+
+            cards.style.display = '';
             state.offlineSource = 'none';
             if (typeof CardManager !== 'undefined' && typeof CardManager.setContext === 'function') {
                 CardManager.setContext({
@@ -2516,7 +2462,8 @@ const MPSM = (function() {
             if (state.cards.length) {
                 applyCardLayout(state.cards, { persist: false, syncRemote: false });
             }
-            await loadCustomerHeader();
+            await loadCustomerHeader(load);
+            if (load !== dashboardLoad) return;
             // Refresh cards and offline counts asynchronously to unblock the UI
             CardManager.refreshAll().catch(error => {
                 debugLog('CardManager.refreshAll() failed: ' + error.message, 'error');
@@ -2534,13 +2481,14 @@ const MPSM = (function() {
     /**
      * Load customer header
      */
-    async function loadCustomerHeader() {
+    async function loadCustomerHeader(load) {
         const container = document.getElementById('customer-header');
         container.innerHTML = '<div class="loading">Loading customer data...</div>';
 
         try {
-            const response = await fetch('api/get-customer-dashboard.php?customerCode=' + state.customerCode);
+            const response = await fetch('api/get-customer-dashboard.php?' + new URLSearchParams({ customerCode: state.customerCode }));
             const data = await response.json();
+            if (load !== dashboardLoad) return;
 
             if (!data.success) {
                 throw new Error(data.error);
@@ -2557,8 +2505,8 @@ const MPSM = (function() {
                 || 'Unknown Customer';
             state.customerName = resolvedName;
             const monitorLink = state.customerCode
-                ? `command-center.php?tab=panel&customerCode=${encodeURIComponent(state.customerCode)}`
-                : 'command-center.php?tab=panel';
+                ? `command-center.php?customerCode=${encodeURIComponent(state.customerCode)}`
+                : 'command-center.php';
 
             container.innerHTML = `
                 <div class="customer-banner">
@@ -2609,11 +2557,11 @@ const MPSM = (function() {
                         <div class="metric-value" id="offline-count">0</div>
                         <div class="metric-label">Offline</div>
                     </div>
-                    <div class="metric-card clickable status-warning" onclick="MPSM.expandAlerts()" style="cursor:pointer">
+                    <a class="metric-card clickable status-warning" href="${monitorLink}" style="color:inherit;text-decoration:none">
                         <div class="metric-icon"><i class="fas fa-exclamation-circle"></i></div>
                         <div class="metric-value" id="alerts-count">0</div>
-                        <div class="metric-label">Active Alerts</div>
-                    </div>
+                        <div class="metric-label">Active notifications</div>
+                    </a>
                     <div class="metric-card clickable" onclick="MPSM.expandConnectors()" style="cursor:pointer">
                         <div class="metric-icon"><i class="fas fa-link"></i></div>
                         <div class="metric-value" id="connectors-count">${totalsSource.TotalConnectors ?? 0}</div>
@@ -2687,6 +2635,7 @@ const MPSM = (function() {
             refreshPrimaryAlertMetric();
 
         } catch (error) {
+            if (load !== dashboardLoad) return;
             container.innerHTML = `
                 <div class="error-state">
                     <i class="fas fa-exclamation-triangle"></i>
@@ -4901,109 +4850,6 @@ const MPSM = (function() {
     }
 
     /**
-     * Expand to show supply alerts in modal
-     */
-    async function expandAlerts() {
-        if (openCardModal('supply-alerts')) {
-            return;
-        }
-        debugLog('Expanding supply alerts view', 'info');
-        const modal = document.getElementById('device-modal');
-        const modalTitle = document.getElementById('modal-device-name');
-        const modalBody = document.getElementById('modal-device-body');
-
-        modalTitle.textContent = 'Supply Alerts';
-        modalBody.innerHTML = '<div class="loading">Loading alerts...</div>';
-        modal.classList.add('active');
-
-        try {
-            const { alerts } = await fetchAllSupplyAlerts();
-
-            state.alerts = alerts;
-            state.alertSummary = computeAlertDeviceSummary(alerts);
-
-            if (alerts.length === 0) {
-                modalBody.innerHTML = '<div class="empty-state"><i class="fas fa-check-circle"></i><p>No active supply alerts</p></div>';
-            } else {
-                modalBody.innerHTML = '';
-
-                const supplyTypes = Array.from(new Set(alerts.map(alert => alert.SupplyTypeDescription || alert.SupplyType || 'Other')));
-                const activeTypes = new Set(supplyTypes);
-
-                const filterBar = document.createElement('div');
-                filterBar.className = 'table-filters';
-                filterBar.innerHTML = '<span class="filter-label"><i class="fas fa-filter"></i> Supply Types</span>';
-
-                const tableContainer = document.createElement('div');
-                const modalColumns = buildAlertTableColumns();
-                modalColumns.splice(1, 0, {
-                    id: 'SerialNumber',
-                    label: 'Serial',
-                    accessor: row => row.SerialNumber || row.DeviceSerialNumber || 'N/A',
-                    sortable: true
-                });
-
-                const tableHandle = TableUtils.renderTable(tableContainer, {
-                    columns: modalColumns,
-                    rows: alerts,
-                    pageSize: 50,
-                    defaultSort: { column: 'EquipmentId', direction: 'asc' },
-                    onRowClick: alert => {
-                        const deviceId = findDeviceIdForAlert(alert);
-                        const serialNumber = alert.SerialNumber || alert.DeviceSerialNumber || '';
-                        const customerCode = alert.CustomerCode || '';
-
-                        if (deviceId || serialNumber) {
-                            openDeviceModal(deviceId, serialNumber, customerCode);
-                        } else {
-                            showToast('Device details are not available for this alert yet.', 'info');
-                        }
-                    }
-                });
-
-                supplyTypes.forEach(type => {
-                    const label = document.createElement('label');
-                    label.className = 'filter-checkbox';
-                    label.innerHTML = `
-                        <input type="checkbox" value="${escapeHtml(type)}" checked>
-                        <span>${escapeHtml(type)}</span>
-                    `;
-                    const checkbox = label.querySelector('input');
-                    checkbox.addEventListener('change', () => {
-                        if (checkbox.checked) {
-                            activeTypes.add(type);
-                        } else {
-                            activeTypes.delete(type);
-                        }
-
-                        if (!activeTypes.size) {
-                            activeTypes.add(type);
-                            checkbox.checked = true;
-                            showToast('At least one supply type must remain visible', 'warning');
-                            return;
-                        }
-
-                        const filtered = alerts.filter(alert => activeTypes.has(alert.SupplyTypeDescription || alert.SupplyType || 'Other'));
-                        tableHandle.updateRows(filtered);
-                    });
-                    filterBar.appendChild(label);
-                });
-
-                modalBody.appendChild(filterBar);
-                modalBody.appendChild(tableContainer);
-            }
-        } catch (error) {
-            modalBody.innerHTML = `
-                <div class="error-state">
-                    <i class="fas fa-exclamation-triangle"></i>
-                    <p>Failed to load alerts</p>
-                    <p class="error-message">${error.message}</p>
-                </div>
-            `;
-        }
-    }
-
-    /**
      * Global device search with autocomplete
      * Uses server-side search with FilterText for instant results
      * Server searches ALL fields across ALL customers instantly
@@ -5125,8 +4971,8 @@ const MPSM = (function() {
 
         try {
             const monitorLink = state.customerCode
-                ? `command-center.php?tab=panel&customerCode=${encodeURIComponent(state.customerCode)}`
-                : 'command-center.php?tab=panel';
+                ? `command-center.php?customerCode=${encodeURIComponent(state.customerCode)}`
+                : 'command-center.php';
             badge.setAttribute('href', monitorLink);
 
             const response = await fetch(`api/get-panel-alert-count.php?customerCode=${encodeURIComponent(state.customerCode)}&hours=24`);
@@ -5181,7 +5027,6 @@ const MPSM = (function() {
         expandDevices,
         expandOffline,
         expandConnectors,
-        expandAlerts,
         fetchAllDevices,
         fetchAllSupplyAlerts,
         hydrateDeviceLookup,
@@ -5210,4 +5055,9 @@ CHANGELOG
 - Added cache-based device fallback on 429 with retry_after awareness to keep the Devices card responsive during API throttling.
 2025-11-25 Codex
 - Ensured panel alert badge link is always set to the active customer filter before fetching counts.
+2026-12-02 Codex
+- Persisted a dealer switch before loading any customer or dashboard request so every page inherits the same dealer.
+2026-12-03 Codex
+- Removed the embedded Alerts controller after routing navigation to the shared Alerts page.
+- Preserved the saved customer and paused customer requests during a dealer roster outage.
 */

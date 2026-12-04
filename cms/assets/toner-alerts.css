@@ -21,6 +21,8 @@
     --ta-chart-cyan: #38d8ef;
     --ta-chart-magenta: #f368c3;
     --ta-chart-yellow: #f3d65c;
+    --ta-toner-black: #252a33;
+    --ta-toner-white: #f7f9fc;
     --ta-font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 }
 
@@ -45,6 +47,8 @@
     --ta-chart-cyan: #007b8c;
     --ta-chart-magenta: #a01a6d;
     --ta-chart-yellow: #886200;
+    --ta-toner-black: #202833;
+    --ta-toner-white: #ffffff;
 }
 
 body.toner-alerts {
@@ -142,6 +146,29 @@ body.toner-alerts {
 }
 .ta-filters button:hover { opacity: 0.9; }
 
+.ta-layout-links {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.ta-layout-links a {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.7rem;
+    color: var(--ta-accent);
+    background: var(--ta-surface);
+    border: 1px solid var(--ta-border);
+    border-radius: 6px;
+    text-decoration: none;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.ta-layout-links a:hover { background: var(--ta-border-soft); }
+
 .ta-summary {
     padding: 0 1.5rem;
     color: var(--ta-text-dim);
@@ -197,9 +224,14 @@ table.ta-table {
     overflow: hidden;
 }
 .ta-level-fill { height: 100%; background: var(--ta-accent); }
-.ta-level-fill.critical { background: var(--ta-critical); }
-.ta-level-fill.low { background: var(--ta-low); }
+.ta-level-fill.toner-black { background: var(--ta-toner-black); box-shadow: inset 0 0 0 1px var(--ta-border); }
+.ta-level-fill.toner-cyan { background: var(--ta-chart-cyan); }
+.ta-level-fill.toner-magenta { background: var(--ta-chart-magenta); }
+.ta-level-fill.toner-yellow { background: var(--ta-chart-yellow); }
+.ta-level-fill.toner-white { background: var(--ta-toner-white); box-shadow: inset 0 0 0 1px var(--ta-border); }
 .ta-level-pct { font-variant-numeric: tabular-nums; width: 3em; text-align: right; }
+.ta-level-pct.critical { color: var(--ta-critical); }
+.ta-level-pct.low { color: var(--ta-low); }
 
 .ta-pagination {
     display: flex;
@@ -241,6 +273,43 @@ table.ta-table {
 .ta-badge.critical { background: var(--ta-critical-bg); color: var(--ta-critical); }
 .ta-badge.low { background: var(--ta-low-bg); color: var(--ta-low); }
 .ta-badge.ok { background: var(--ta-ok-bg); color: var(--ta-accent); }
+.ta-cartridge-meter {
+    width: min(240px, 100%);
+    height: 5px;
+    margin-top: 0.4rem;
+    overflow: hidden;
+    background: var(--ta-border-soft);
+    border-radius: 999px;
+}
+.ta-cartridge-meter span { display: block; height: 100%; border-radius: inherit; background: var(--ta-accent); }
+.ta-cartridge-meter.black span { background: var(--ta-chart-black); }
+.ta-cartridge-meter.cyan span { background: var(--ta-chart-cyan); }
+.ta-cartridge-meter.magenta span { background: var(--ta-chart-magenta); }
+.ta-cartridge-meter.yellow span { background: var(--ta-chart-yellow); }
+.ta-reading-freshness { position: relative; display: inline-block; color: var(--ta-text-dim); cursor: help; }
+.ta-reading-freshness.stale { color: var(--ta-low); }
+.ta-reading-freshness::after {
+    content: attr(data-exact);
+    position: absolute;
+    z-index: 3;
+    left: 0;
+    top: calc(100% + 0.3rem);
+    width: max-content;
+    max-width: 15rem;
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--ta-border);
+    border-radius: 5px;
+    background: var(--ta-surface);
+    color: var(--ta-text);
+    box-shadow: 0 4px 12px var(--ta-backdrop);
+    font-size: 0.68rem;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-2px);
+    transition: opacity 0.15s, transform 0.15s;
+}
+.ta-reading-freshness:hover::after,
+.ta-reading-freshness:focus::after { opacity: 1; transform: translateY(0); }
 
 /* Row is clickable for device drill-down */
 .ta-table tbody tr[data-row-index] { cursor: pointer; transition: background 0.15s; }
@@ -286,6 +355,21 @@ table.ta-table {
 
 .ta-modal h2 { margin: 0 0 0.25rem; font-size: 1.1rem; }
 .ta-modal .ta-modal-sub { color: var(--ta-text-dim); font-size: 0.8rem; margin-bottom: 1rem; }
+.ta-search-form { display: flex; gap: 0.5rem; margin: 1rem 0; }
+.ta-search-form input {
+    flex: 1; min-width: 0; padding: 0.65rem 0.75rem; border: 1px solid var(--ta-border);
+    border-radius: 6px; background: var(--ta-bg); color: var(--ta-text); font: 1rem var(--ta-font);
+}
+.ta-search-form button, .ta-search-result {
+    border: 1px solid var(--ta-border); border-radius: 6px; background: var(--ta-surface);
+    color: var(--ta-text); font: inherit; cursor: pointer;
+}
+.ta-search-form button { padding-inline: 1rem; color: var(--ta-button-text); background: var(--ta-accent); border-color: var(--ta-accent); }
+.ta-search-results { display: grid; gap: 0.5rem; }
+.ta-search-result { padding: 0.7rem; text-align: left; }
+.ta-search-result:hover { background: var(--ta-border-soft); }
+.ta-search-result strong, .ta-search-result span { display: block; }
+.ta-search-result span { margin-top: 0.2rem; color: var(--ta-text-dim); font-size: 0.75rem; }
 
 .ta-detail-grid {
     display: grid;
@@ -311,6 +395,8 @@ table.ta-table {
 .ta-maint-section { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--ta-border-soft); }
 .ta-maint-row { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0; font-size: 0.85rem; flex-wrap: wrap; }
 .ta-maint-date { margin-left: auto; color: var(--ta-text-dim); font-size: 0.75rem; }
+.ta-alert-history-row { padding: 0.55rem 0; border-top: 1px solid var(--ta-border-soft); font-size: 0.85rem; }
+.ta-alert-history-row:first-child { border-top: 0; }
 
 .ta-history {
     margin-top: 1.25rem;
@@ -361,13 +447,15 @@ table.ta-table {
 
     .ta-filters {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 0.75rem;
         padding: 0.85rem 1rem;
     }
-    .ta-filters > div:first-child { grid-column: 1 / -1; }
+    .ta-layout-links,
+    .ta-filters > div:not(.ta-layout-links) { grid-column: 1 / -1; }
     .ta-filters select, .ta-filters button { box-sizing: border-box; min-height: 44px; min-width: 0; font-size: 1rem; }
     .ta-filters select { width: 100%; text-overflow: ellipsis; }
+    #ta-refresh, #ta-search { width: 100%; }
     .ta-summary { padding-inline: 1rem; }
     .ta-table-wrap { padding: 0.75rem 1rem 0; }
 
@@ -421,4 +509,13 @@ CHANGELOG
 - Keep the dark background across the viewport and style the sign-in action.
 - Size the toner history chart and range control for the device dialog on mobile and desktop.
 - Style controls, alert states, and chart colors for the light and dark themes.
+2026-11-30 Codex
+- Style compact toner-colored cartridge meters and stale reading freshness labels.
+- Give drilldown bars explicit black, cyan, magenta, yellow, and white fills independent of severity.
+- Style the compact device-search form and result list inside the existing drilldown dialog.
+- Style compact closed-alert history rows inside the existing history disclosure.
+- Refresh the asset version after the live static files were synchronized.
+2026-12-02 Codex
+- Styled the Toner mobile/desktop layout links after moving them beneath the shared application shell.
+- Replaced child-order-dependent mobile filter placement with explicit named controls so Dealer, Customer, Sort, Refresh, and Search cannot overlap.
 */

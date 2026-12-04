@@ -88,6 +88,93 @@ if (!function_exists('loadTonerCatalog')) {
     }
 }
 
+if (!function_exists('loadTonerCatalogCorrections')) {
+    function loadTonerCatalogCorrections(): ?array
+    {
+        static $correctionsLoaded = false;
+        static $corrections = null;
+
+        if ($correctionsLoaded) {
+            return $corrections;
+        }
+        $correctionsLoaded = true;
+
+        $path = dirname(__DIR__) . '/catalog/oem-toner-corrections.json';
+        try {
+            $json = @file_get_contents($path);
+            if ($json === false) {
+                throw new RuntimeException('Corrections file is unavailable');
+            }
+            $decoded = json_decode($json, true);
+            if (!is_array($decoded) || !is_array($decoded['brands'] ?? null)) {
+                throw new RuntimeException('Corrections file is invalid');
+            }
+            $corrections = $decoded;
+        } catch (Throwable $e) {
+            error_log('OEM toner catalog corrections unavailable: ' . $e->getMessage());
+        }
+
+        return $corrections;
+    }
+}
+
+if (!function_exists('tonerCatalogCorrectedOptions')) {
+    function tonerCatalogCorrectedOptions(string $brandKey, array $candidates): ?array
+    {
+        $brandData = loadTonerCatalogCorrections()['brands'][$brandKey] ?? null;
+        if (!is_array($brandData)) {
+            return null;
+        }
+
+        foreach ($candidates as $candidate) {
+            $modelKey = $brandData['aliases'][$candidate] ?? null;
+            $options = is_string($modelKey) ? ($brandData['models'][$modelKey] ?? null) : null;
+            if (is_array($options) && $options) {
+                return ['alias' => $candidate, 'options' => $options];
+            }
+        }
+
+        return null;
+    }
+}
+
+if (!function_exists('tonerCatalogIsDisplayPartNumber')) {
+    function tonerCatalogIsDisplayPartNumber(string $brandKey, string $partNumber): bool
+    {
+        if ($brandKey !== 'HP') {
+            return true;
+        }
+
+        return preg_match('/^[A-Z]{1,2}\d{3,4}[A-Z]{1,2}$/', strtoupper(trim($partNumber))) === 1;
+    }
+}
+
+if (!function_exists('tonerCatalogGroupOptions')) {
+    function tonerCatalogGroupOptions(array $options, string $brandKey): array
+    {
+        $colors = [];
+        $seen = [];
+        foreach ($options as $option) {
+            if (!is_array($option) || empty($option['color']) || empty($option['partNumber'])) {
+                continue;
+            }
+            $partNumber = trim((string)$option['partNumber']);
+            if (!tonerCatalogIsDisplayPartNumber($brandKey, $partNumber)) {
+                continue;
+            }
+            $color = strtolower(trim((string)$option['color']));
+            $dedupeKey = strtoupper($partNumber);
+            if (isset($seen[$color][$dedupeKey])) {
+                continue;
+            }
+            $seen[$color][$dedupeKey] = true;
+            $colors[$color][] = $option;
+        }
+
+        return $colors;
+    }
+}
+
 if (!function_exists('resolveTonerPartNumbers')) {
     function resolveTonerPartNumbers(string $brand, string $model): array
     {
@@ -101,15 +188,36 @@ if (!function_exists('resolveTonerPartNumbers')) {
             'colors' => [],
         ];
 
+        $corrected = tonerCatalogCorrectedOptions($brandKey, $candidates);
+        if ($corrected !== null) {
+            $result['matchedAliases'] = [$corrected['alias']];
+            $result['colors'] = tonerCatalogGroupOptions($corrected['options'], $brandKey);
+            $result['matched'] = !empty($result['colors']);
+            return $result;
+        }
+
         $catalog = loadTonerCatalog();
         $brandData = $catalog['brands'][$brandKey] ?? null;
         if (!$brandData || empty($brandData['aliases']) || empty($brandData['options'])) {
             return $result;
         }
 
-        $optionIds = [];
+        $matchingCandidates = [];
         foreach ($candidates as $candidate) {
             if (!isset($brandData['aliases'][$candidate])) {
+                continue;
+            }
+            $matchingCandidates[] = $candidate;
+        }
+
+        $hasModelCandidate = count(array_filter(
+            $matchingCandidates,
+            static fn(string $candidate): bool => preg_match('/\D/', $candidate) === 1
+        )) > 0;
+
+        $optionIds = [];
+        foreach ($matchingCandidates as $candidate) {
+            if ($hasModelCandidate && preg_match('/^\d+$/', $candidate) === 1) {
                 continue;
             }
             $result['matchedAliases'][] = $candidate;
@@ -118,23 +226,15 @@ if (!function_exists('resolveTonerPartNumbers')) {
             }
         }
 
-        $seen = [];
+        $options = [];
         foreach (array_keys($optionIds) as $optionId) {
             $option = $brandData['options'][$optionId] ?? null;
-            if (!is_array($option) || empty($option['color']) || empty($option['partNumber'])) {
-                continue;
+            if (is_array($option)) {
+                $options[] = $option;
             }
-            $color = strtolower(trim((string)$option['color']));
-            $dedupeKey = strtoupper((string)$option['partNumber']) . '|'
-                . strtolower((string)($option['yield'] ?? '')) . '|'
-                . strtolower((string)($option['region'] ?? ''));
-            if (isset($seen[$color][$dedupeKey])) {
-                continue;
-            }
-            $seen[$color][$dedupeKey] = true;
-            $result['colors'][$color][] = $option;
         }
 
+        $result['colors'] = tonerCatalogGroupOptions($options, $brandKey);
         $result['matched'] = !empty($result['colors']);
         return $result;
     }
@@ -145,4 +245,8 @@ CHANGELOG
 2026-11-25 Codex
 - Added exact brand/model alias matching for all compatible OEM toner part numbers.
 - Added safe catalog loading, option deduplication, and explicit no-match results.
+2026-11-30 Codex
+- Added independently verified exact corrections for active fleet catalog gaps.
+- Prevented generic numeric aliases from contaminating specific models.
+- Limited HP drilldown output to complete orderable OEM part numbers.
 */

@@ -17,7 +17,7 @@ $prefillSearch = isset($_GET['search']) ? trim((string) $_GET['search']) : '';
 header('X-Frame-Options: SAMEORIGIN');
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="<?= $theme ?>">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -25,23 +25,19 @@ header('X-Frame-Options: SAMEORIGIN');
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="assets/device-crud.css">
+    <link rel="stylesheet" href="assets/site-shell.css?v=<?= filemtime(__DIR__ . '/assets/site-shell.css') ?>">
 </head>
 <body data-theme="<?= $theme ?>">
-    <header class="monitor-header sticky">
-        <div class="monitor-header-content">
-            <div>
-                <h1>Device Lifecycle Management</h1>
-                <p class="subtitle">Create, update, and retire devices while keeping audit trails.</p>
-            </div>
-            <div class="header-actions">
-                <a class="btn-icon" href="command-center.php?tab=panel" title="Back to Panel Monitor">
-                    <i class="fas fa-arrow-left"></i>
-                </a>
-            </div>
-        </div>
-    </header>
+    <?php
+    $shellTitle = 'Device Lifecycle';
+    $shellIcon = 'server';
+    $shellActive = 'dealer';
+    $shellPreferences = $preferences;
+    require __DIR__ . '/partials/site-shell.php';
+    ?>
 
     <main id="device-crud-root" class="device-admin-container">
+        <p class="subtitle">Create, update, and retire devices while keeping audit trails.</p>
         <section class="card">
             <div class="card-header device-card-header">
                 <div>
@@ -438,6 +434,7 @@ header('X-Frame-Options: SAMEORIGIN');
     </div>
 
     <script src="assets/device-crud.js"></script>
+    <script src="assets/site-shell.js?v=<?= filemtime(__DIR__ . '/assets/site-shell.js') ?>"></script>
 </body>
 </html>
 
@@ -448,5 +445,7 @@ CHANGELOG
 - Added lifecycle filter prefills from query parameters to speed duplicate-IP remediation links.
 2025-11-29 Codex
 - Added dynamic optional-field controls for IP, department/location, asset, contact, note, and product description in the update modal.
+2026-12-02 Codex
+- Replaced the standalone lifecycle header with the shared application shell and navigation.
 */
 ?>

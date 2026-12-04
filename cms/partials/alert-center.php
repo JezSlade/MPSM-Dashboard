@@ -1,15 +1,20 @@
 <div id="alert-center-root" class="alert-center-root">
     <section id="tab-notifications" class="alerts-console tab-panel active" data-tab="notifications">
         <header class="alerts-console__header">
-            <h2 class="alerts-console__title">MPSP Alerts</h2>
+            <h2 class="alerts-console__title">Alerts</h2>
             <div class="alerts-console__controls">
-                <select id="notification-customer-filter" class="alerts-customer-select" aria-label="Customer">
-                    <option value="">All Customers</option>
-                </select>
-                <button id="alerts-refresh" class="alerts-icon-btn" type="button" title="Refresh alerts">
+                <div class="alerts-customer-picker">
+                    <input type="text" id="notification-customer-search" class="alerts-customer-search"
+                           placeholder="Search customers" aria-label="Customer" role="combobox"
+                           aria-autocomplete="list" aria-controls="notification-customer-options" aria-expanded="false"
+                           autocomplete="off" spellcheck="false" disabled>
+                    <ul id="notification-customer-options" class="alerts-customer-options" role="listbox" aria-label="Customers" hidden></ul>
+                    <span id="notification-customer-status" class="alerts-customer-status" role="status"></span>
+                </div>
+                <button id="alerts-refresh" class="alerts-icon-btn" type="button" title="Refresh alerts" aria-label="Refresh alerts">
                     <i class="fas fa-sync-alt"></i>
                 </button>
-                <button id="notification-column-settings" class="alerts-icon-btn" type="button" title="Columns">
+                <button id="notification-column-settings" class="alerts-icon-btn" type="button" title="Columns" aria-label="Choose columns">
                     <i class="fas fa-cog"></i>
                 </button>
             </div>
@@ -82,3 +87,10 @@
     </div>
 
 </div>
+
+<!--
+CHANGELOG
+2026-12-03 Codex
+- Added a labeled search control for the Alerts customer picker.
+- Show matched customers directly below the field as the user types.
+-->

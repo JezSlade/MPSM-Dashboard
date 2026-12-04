@@ -24,9 +24,10 @@ if (!$customerCode) {
     jsonError("customerCode is required");
     exit;
 }
-
 try {
+    requireSelectedDealerCustomer((string)$customerCode);
     $pdo = getDatabase();
+    requireSelectedDealerDatabaseCache($pdo);
     $prefix = DB_PREFIX;
 
     // Check if cache table exists
@@ -104,3 +105,9 @@ try {
     error_log("[ERROR] get-customer-pages-cached.php: " . $e->getMessage());
     jsonError("Failed to fetch cached page volume: " . $e->getMessage());
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Refused page-volume cache reads unless the device cache belongs to the selected dealer.
+*/

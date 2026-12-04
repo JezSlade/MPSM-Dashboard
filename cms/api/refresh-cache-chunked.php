@@ -196,7 +196,7 @@ if (!function_exists('callMpsQueryWithMeta')) {
             ]
         ]);
 
-        $response = @file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+        $response = @file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
         if ($response === false) {
             throw new Exception('Failed to reach mps-api/query');
         }

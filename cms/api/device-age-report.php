@@ -8,14 +8,8 @@
 require '../config.php';
 require '../functions.php';
 
-// Optional secret for programmatic access (matches dealer API secret)
-$bypassSecret = 'DEALER_API_2025';
-$providedSecret = $_GET['secret'] ?? $_POST['secret'] ?? '';
-$authBypassed = ($providedSecret === $bypassSecret);
-
-if (!$authBypassed) {
-    requireAuth();
-}
+requireAuth();
+session_write_close();
 
 header('Content-Type: application/json');
 
@@ -28,7 +22,8 @@ function callMpsApiWithRetry(string $action, array $params = [], int $maxAttempt
 
     for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
         try {
-            return callMPSAPI($action, $params);
+            $response = queryMpsApi($action, $params);
+            return ['Items' => extractDevicesFromResponse($response), 'TotalRows' => $response['meta']['total_rows'] ?? null];
         } catch (Exception $e) {
             $lastError = $e->getMessage();
             $isRateLimit = stripos($lastError, '429') !== false || stripos($lastError, 'rate') !== false;
@@ -200,8 +195,9 @@ function buildDeviceAgeReport(bool $forceRefresh = false) {
 }
 
 function fetchAllDevicesViaDirectApi(): array {
-    $dealerId = DEFAULT_DEALER_ID;
-    $dealerCode = DEFAULT_DEALER_CODE;
+    $dealer = getSelectedDealer();
+    $dealerId = $dealer['dealerId'];
+    $dealerCode = $dealer['dealerCode'];
     $pageRows = 100;   // vendor hard-limit
     $maxPages = 600;   // ~60k devices
     $maxEmptyPages = 3;
@@ -314,6 +310,9 @@ function fetchAllDevicesViaDirectApi(): array {
 
 function fetchDevicesFromCache(?int &$cacheAgeSeconds = null) {
     $pdo = getDatabase();
+    if (!selectedDealerOwnsDatabaseCache($pdo)) {
+        return [];
+    }
     $exists = checkTableExistsLocal($pdo, 'mpsm_cache_devices');
     if (!$exists) {
         return [];
@@ -681,4 +680,6 @@ CHANGELOG
   * Enhanced diagnostic logging with [DEVICE-AGE-DIAG] prefix
   * Source changed from 'live-query' to 'live-vendor-api'
   * Expected outcome: 5000+ devices instead of 100-1000
+2026-12-02 Codex
+- Bypassed the shared SQL cache when it is not owned by the selected dealer.
 */

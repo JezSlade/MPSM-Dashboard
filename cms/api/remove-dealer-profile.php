@@ -25,8 +25,24 @@ try {
         $prefs['dealerProfiles'] ?? [],
         fn($p) => ($p['dealerCode'] ?? null) !== $dealerCode
     ));
-    saveUserPreferences($userId, ['dealerProfiles' => $profiles]);
+    $updates = ['dealerProfiles' => $profiles];
+    if (($prefs['dealerCode'] ?? DEFAULT_DEALER_CODE) === $dealerCode) {
+        $updates += [
+            'dealerCode' => DEFAULT_DEALER_CODE,
+            'dealerId' => DEFAULT_DEALER_ID,
+            'customerCode' => DEFAULT_CUSTOMER_CODE,
+            'customerId' => DEFAULT_CUSTOMER_ID,
+            'customerName' => DEFAULT_CUSTOMER_NAME
+        ];
+    }
+    saveUserPreferences($userId, $updates);
     jsonSuccess(['removed' => $dealerCode]);
 } catch (Exception $e) {
     jsonError('Failed to remove dealer: ' . $e->getMessage());
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Reset the active context to the default dealer when its saved dealer profile is removed.
+*/

@@ -25,9 +25,10 @@ if (!$customerCode) {
     jsonError("customerCode is required");
     exit;
 }
-
 try {
+    requireSelectedDealerCustomer((string)$customerCode);
     $pdo = getDatabase();
+    requireSelectedDealerDatabaseCache($pdo);
     $prefix = DB_PREFIX;
 
     // Check if cache tables exist
@@ -167,3 +168,9 @@ try {
     error_log("[ERROR] get-customer-dashboard-cached.php: " . $e->getMessage());
     jsonError("Failed to fetch cached customer dashboard: " . $e->getMessage());
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Refused cached dashboard metrics unless the device cache belongs to the selected dealer.
+*/

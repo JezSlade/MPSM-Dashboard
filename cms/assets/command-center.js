@@ -47,7 +47,8 @@ const NOTIFICATION_COLUMNS = [
 ];
 const COLUMN_STORAGE_KEY = 'mpsm.alerts.notification.columns.v2';
 const SORT_STORAGE_KEY = 'mpsm.alerts.notification.sort.v1';
-const FILTER_STORAGE_KEY = 'mpsm.alerts.notification.filters.v1';
+const FILTER_STORAGE_KEY = 'mpsm.alerts.notification.filters.v2.'
+    + (document.querySelector('[data-active-dealer]')?.dataset.activeDealer || '');
 let notificationSort = { key: 'last_seen', direction: 'desc' };
 let notificationColumnVisibility = {};
 let notificationSearchFilter = '';
@@ -158,6 +159,8 @@ function abortSectionRequest(sectionName) {
     if (section && section.controller) {
         section.controller.abort();
         section.controller = null;
+        section.loading = false;
+        section.token++;
     }
 }
 
@@ -261,6 +264,7 @@ function mountAlertCenter(options = {}) {
     }
 
     alertCenterRoot = root;
+    const previousCustomer = notificationCustomerFilter;
     loadStoredNotificationState();
 
     if (!tabsInitialized) {
@@ -295,20 +299,14 @@ function mountAlertCenter(options = {}) {
     initPanelTab();
     isMounted = true;
 
-    if (mountOptions.customerCode) {
-        syncNotificationCustomer(mountOptions.customerCode);
-        const panelFilter = scopedById('cc-panel-customer');
-        if (panelFilter) {
-            panelFilter.value = mountOptions.customerCode;
-        }
-    }
+    syncNotificationCustomer(mountOptions.customerCode || notificationCustomerFilter);
+    if (previousCustomer !== notificationCustomerFilter) resetNotificationData();
 
     const validTabs = new Set(['notifications']);
     if (mountOptions.initialTab && validTabs.has(mountOptions.initialTab)) {
-        activateTab(mountOptions.initialTab, true);
-    } else {
-        loadCurrentTab();
+        activateTab(mountOptions.initialTab, false);
     }
+    refreshAlertCenter();
 
     startAutoRefresh();
     startPanelAutoRefresh();
@@ -348,24 +346,50 @@ function initializeControls() {
         });
     }
 
-    // Notification customer filter (populate with Names, value=Code)
-    const customerFilterSelect = scopedById('notification-customer-filter');
-    if (customerFilterSelect) {
-        customerFilterSelect.addEventListener('change', (e) => {
-            notificationCustomerFilter = e.target.value;
-            saveNotificationFilters();
-            resetNotificationData();
-            const panelCustomer = scopedById('cc-panel-customer');
-            if (panelCustomer) {
-                panelCustomer.value = notificationCustomerFilter;
-                panelOffset = 0;
+    const customerSearch = scopedById('notification-customer-search');
+    const customerOptions = scopedById('notification-customer-options');
+    if (customerSearch && customerOptions) {
+        const openCustomerOptions = () => {
+            customerSearch.select();
+            renderAlertCustomerOptions('');
+        };
+        customerSearch.addEventListener('focus', openCustomerOptions);
+        customerSearch.addEventListener('click', () => {
+            if (customerOptions.hidden && customerSearch.value === selectedAlertCustomerName()) openCustomerOptions();
+        });
+        customerSearch.addEventListener('input', () => renderAlertCustomerOptions(customerSearch.value));
+        customerSearch.addEventListener('blur', closeAlertCustomerOptions);
+        customerOptions.addEventListener('mousedown', (event) => event.preventDefault());
+        customerOptions.addEventListener('click', (event) => {
+            const option = event.target.closest('[role="option"]');
+            if (option) setAlertCustomer(option.dataset.code);
+        });
+        customerSearch.addEventListener('keydown', (event) => {
+            if (event.isComposing) return;
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                closeAlertCustomerOptions();
+                return;
             }
-            loadNotifications();
-            if (currentTab === 'panel') {
-                loadPanelMessages();
+            const choices = Array.from(customerOptions.children);
+            const active = choices.findIndex((choice) => choice.getAttribute('aria-selected') === 'true');
+            if (event.key === 'Enter' && !customerOptions.hidden) {
+                event.preventDefault();
+                const choice = choices[active] || choices[0];
+                if (choice) setAlertCustomer(choice.dataset.code);
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (customerOptions.hidden) renderAlertCustomerOptions('');
+                const options = customerOptions.children;
+                if (!options.length) return;
+                const next = event.key === 'ArrowDown' ? Math.min(active + 1, options.length - 1)
+                    : active < 0 ? options.length - 1 : Math.max(active - 1, 0);
+                choices[active]?.setAttribute('aria-selected', 'false');
+                options[next].setAttribute('aria-selected', 'true');
+                customerSearch.setAttribute('aria-activedescendant', options[next].id);
+                options[next].scrollIntoView({ block: 'nearest' });
             }
         });
-        loadCustomerOptionsForCC();
     }
 
     // Auto-refresh toggle
@@ -405,6 +429,7 @@ function initializeControls() {
     const notifLoadMore = scopedById('notification-load-more');
     if (notifLoadMore) {
         notifLoadMore.addEventListener('click', () => {
+            if (requestGuards.notifications.loading) return;
             notifLoadMore.disabled = true;
             loadNotifications(true, true);
         });
@@ -412,11 +437,9 @@ function initializeControls() {
 
     const alertsRefresh = scopedById('alerts-refresh');
     if (alertsRefresh) {
-        alertsRefresh.addEventListener('click', () => {
-            notificationOffset = 0;
-            loadNotifications(false, false);
-        });
+        alertsRefresh.addEventListener('click', () => refreshAlertCenter(true));
     }
+    document.getElementById('refresh-btn')?.addEventListener('click', () => refreshAlertCenter(true));
 
     const columnSettings = scopedById('notification-column-settings');
     if (columnSettings) {
@@ -431,10 +454,11 @@ function initializeControls() {
 
 function syncNotificationCustomer(code) {
     notificationCustomerFilter = (code || '').trim();
-    const notifSel = scopedById('notification-customer-filter');
-    if (notifSel) {
-        notifSel.value = notificationCustomerFilter;
+    const customers = requestGuards.customers.lastData?.customers;
+    if (customers && !customers.some((item) => item.customer_code === notificationCustomerFilter)) {
+        notificationCustomerFilter = '';
     }
+    closeAlertCustomerOptions();
     const panelSel = scopedById('cc-panel-customer');
     if (panelSel) {
         panelSel.value = notificationCustomerFilter;
@@ -442,11 +466,32 @@ function syncNotificationCustomer(code) {
     saveNotificationFilters();
 }
 
+function setAlertCustomer(code) {
+    syncNotificationCustomer(code);
+    if (!isMounted) return;
+    panelOffset = 0;
+    resetNotificationData();
+    refreshAlertCenter();
+}
+
+async function refreshAlertCenter(refresh = false) {
+    const root = alertCenterRoot;
+    await loadCustomerOptionsForCC(refresh);
+    if (!isMounted || alertCenterRoot !== root) return;
+    if (currentTab === 'notifications' && !requestGuards.customers.loaded) {
+        scopedById('notifications-container').innerHTML = '<div class="error-message">Alerts are unavailable until the dealer’s customer list loads.</div>';
+        return;
+    }
+    loadCurrentTab();
+}
+
 function resetNotificationData() {
+    abortSectionRequest('notifications');
     notificationOffset = 0;
     notificationTotalCount = 0;
     requestGuards.notifications.loaded = false;
     requestGuards.notifications.lastData = null;
+    updateNotificationLoadMore(0);
 }
 
 // Auto-refresh Management
@@ -480,12 +525,12 @@ async function loadNotifications(silent = false, append = false) {
     if (!container) return;
 
     const guard = requestGuards.notifications;
-    if (guard.loading && !append) {
+    if (guard.loading || requestGuards.customers.loading || !requestGuards.customers.loaded) {
         return;
     }
 
     if (!silent && !append && !guard.loaded) {
-        container.innerHTML = '<div class="loading">Loading notifications...</div>';
+        container.innerHTML = '<div class="loading">Loading alerts...</div>';
     }
 
     if (!append) {
@@ -523,16 +568,12 @@ async function loadNotifications(silent = false, append = false) {
         if (token !== guard.token) {
             return;
         }
-        if (!response.ok) {
-            throw new Error(`Request failed with status ${response.status}`);
-        }
-
         const data = await response.json();
         if (token !== guard.token) {
             return;
         }
-        if (!data.success) {
-            throw new Error(data.error || 'Failed to load alerts');
+        if (!response.ok || !data.success) {
+            throw new Error(data.error || `Failed to load alerts (HTTP ${response.status})`);
         }
 
         const notifications = (Array.isArray(data.alerts) ? data.alerts : []).map(normalizeAlertRow);
@@ -545,7 +586,7 @@ async function loadNotifications(silent = false, append = false) {
 
         const filtered = applyNotificationClientFilters(nextRows);
         const sorted = sortNotifications(filtered);
-        guard.lastData = { rows: nextRows };
+        guard.lastData = { rows: nextRows, notices: Array.isArray(data.notices) ? data.notices : [] };
         guard.loaded = true;
 
         renderNotifications(sorted);
@@ -568,8 +609,12 @@ async function loadNotifications(silent = false, append = false) {
         clearTimeout(timeoutId);
         if (guard.controller === controller) {
             guard.controller = null;
+            guard.loading = false;
+            if (append) {
+                const loadMore = scopedById('notification-load-more');
+                if (loadMore) loadMore.disabled = false;
+            }
         }
-        guard.loading = false;
     }
 }
 
@@ -704,6 +749,7 @@ function renderNotifications(notifications, staleMessage = '') {
     if (!container) return;
 
     const rows = Array.isArray(notifications) ? notifications : [];
+    const notices = requestGuards.notifications.lastData?.notices || [];
     const visibleColumns = NOTIFICATION_COLUMNS.filter((column) => isNotificationColumnVisible(column.key));
     const problemDevices = getProblemDevices(rows);
 
@@ -737,6 +783,7 @@ function renderNotifications(notifications, staleMessage = '') {
         <div class="notifications-toolbar">
             <div class="notifications-toolbar-left">
                 ${staleMessage ? `<span class="notification-stale"><i class="fas fa-clock"></i> ${escapeHtml(staleMessage)}</span>` : ''}
+                ${notices.map((notice) => `<span class="notification-stale">${escapeHtml(notice)}</span>`).join('')}
             </div>
             <div class="notifications-toolbar-right">
                 <span class="badge">${rows.length}${notificationTotalCount > rows.length ? ` of ${notificationTotalCount}` : ''} rows</span>
@@ -745,7 +792,7 @@ function renderNotifications(notifications, staleMessage = '') {
     `;
 
     const tableHtml = rows.length === 0
-        ? '<div class="empty-state"><i class="fas fa-check-circle"></i> No active alerts for this customer</div>'
+        ? '<div class="empty-state"><i class="fas fa-info-circle"></i> No alerts from the available sources for this selection.</div>'
         : `
         <div class="notification-table-wrapper">
             <table class="table notification-table notification-table--compact">
@@ -845,8 +892,8 @@ function bindNotificationTableInteractions() {
                 notificationSort = { key, direction: 'desc' };
             }
             saveNotificationSort();
-            const rows = requestGuards.notifications.lastData?.rows || [];
-            renderNotifications(sortNotifications(applyNotificationClientFilters(rows)));
+            resetNotificationData();
+            loadNotifications();
         });
     });
 
@@ -1582,110 +1629,109 @@ function populatePatternDatalists() {
     }
 }
 
-// Populate Active Notifications customer filter with Names (value=Code)
-async function loadCustomerOptionsForCC() {
-    const notifSelect = scopedById('notification-customer-filter');
+function selectedAlertCustomerName() {
+    return requestGuards.customers.lastData?.customers
+        .find(({ customer_code }) => customer_code === notificationCustomerFilter)?.customer_description || '';
+}
+
+function closeAlertCustomerOptions() {
+    const search = scopedById('notification-customer-search');
+    const list = scopedById('notification-customer-options');
+    if (!search || !list) return;
+    list.hidden = true;
+    search.value = selectedAlertCustomerName();
+    search.setAttribute('aria-expanded', 'false');
+    search.removeAttribute('aria-activedescendant');
+    const status = scopedById('notification-customer-status');
+    if (status?.textContent === 'No matching customers.') status.textContent = '';
+}
+
+function renderAlertCustomerOptions(value) {
+    const list = scopedById('notification-customer-options');
+    const customers = requestGuards.customers.lastData?.customers;
+    if (!list || !customers?.length) return;
+    const search = scopedById('notification-customer-search');
+    const status = scopedById('notification-customer-status');
+    const query = value.trim().toLowerCase();
+    const matches = query ? customers.filter(({ customer_code, customer_description }) =>
+        [customer_code, customer_description].some((text) => text.toLowerCase().includes(query)))
+        : [{ customer_code: '', customer_description: 'All Customers' }, ...customers];
+    list.replaceChildren(...matches.map(({ customer_code, customer_description }, index) => {
+        const option = document.createElement('li');
+        option.id = `notification-customer-option-${index}`;
+        option.dataset.code = customer_code;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', 'false');
+        option.textContent = customer_code && customer_description !== customer_code
+            ? `${customer_description} (${customer_code})` : customer_description;
+        return option;
+    }));
+    list.hidden = matches.length === 0;
+    search.setAttribute('aria-expanded', String(!list.hidden));
+    search.removeAttribute('aria-activedescendant');
+    if (status) status.textContent = list.hidden ? 'No matching customers.' : '';
+}
+
+function loadCustomerOptionsForCC(refresh = false) {
+    const search = scopedById('notification-customer-search');
     const panelSelect = scopedById('cc-panel-customer');
-    if (!notifSelect && !panelSelect) return;
+    if (!search && !panelSelect) return;
 
     const guard = requestGuards.customers;
-    if (guard.loading) return;
+    if (guard.loaded) return;
+    if (guard.loading) return guard.promise;
 
-    const applyOptions = (customers) => {
-        const normalized = Array.isArray(customers) ? customers : [];
-        const hydrate = (selectEl) => {
-            if (!selectEl) return;
-            while (selectEl.options.length > 1) selectEl.remove(1);
-            normalized.forEach((item) => {
-                const code = item.customer_code || item.Code || item.code;
-                const name = item.customer_description || item.Description || item.description || code;
-                if (!code) return;
-                const opt = document.createElement('option');
-                opt.value = code;
-                opt.textContent = name;
-                selectEl.appendChild(opt);
-            });
-        };
-        hydrate(notifSelect);
-        hydrate(panelSelect);
-
-        const defaultCode = (notificationCustomerFilter || (window.currentCustomerCode || '')).trim();
-        if (defaultCode) {
-            const hasDefaultInList = normalized.some((item) => String(item.customer_code) === defaultCode);
-            if (!hasDefaultInList) {
-                [notifSelect, panelSelect].forEach((selectEl) => {
-                    if (!selectEl) return;
-                    const opt = document.createElement('option');
-                    opt.value = defaultCode;
-                    opt.textContent = defaultCode;
-                    selectEl.appendChild(opt);
-                });
-            }
+    const status = scopedById('notification-customer-status');
+    if (status) status.textContent = 'Loading customers…';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), getRequestTimeout('customers', false));
+    guard.controller = controller;
+    guard.loading = true;
+    const params = new URLSearchParams({ action: 'get_customers' });
+    if (refresh) params.set('refresh', '1');
+    guard.promise = fetch(`api/command-center.php?${params}`, {
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json' },
+        signal: controller.signal
+    }).then(async (response) => {
+        const data = await response.json();
+        if (guard.controller !== controller) return;
+        if (!response.ok || !data.success || !Array.isArray(data.customers)) {
+            throw new Error(data.error || 'Could not load customers');
         }
-        if (defaultCode) {
-            if (notifSelect) notifSelect.value = defaultCode;
-            if (panelSelect) panelSelect.value = defaultCode;
-            notificationCustomerFilter = defaultCode;
-        }
-    };
-
-    let timeoutId = null;
-    const parseCustomerPayload = (data) => {
-        if (!data || !Array.isArray(data.customers)) {
-            return [];
-        }
-        return data.customers
-            .map((item) => ({
-                customer_code: item.customer_code || item.Code || item.code || '',
-                customer_description: item.customer_description || item.Description || item.description || item.customer_code || item.Code || item.code || ''
-            }))
-            .filter((item) => item.customer_code);
-    };
-    try {
-        if (guard.lastData && Array.isArray(guard.lastData.customers) && guard.lastData.customers.length > 0) {
-            applyOptions(guard.lastData.customers);
+        const customers = data.customers
+            .filter((item) => typeof item.customer_code === 'string' && item.customer_code)
+            .map(({ customer_code, customer_description }) => ({
+                customer_code, customer_description: customer_description || customer_code
+            }));
+        if (!customers.length) {
+            if (status) status.textContent = 'No customers returned for this dealer. Use Refresh alerts to retry.';
             return;
         }
-
-        const token = ++guard.token;
-        const controller = new AbortController();
-        timeoutId = setTimeout(() => controller.abort(), getRequestTimeout('customers', false));
-        guard.controller = controller;
-        guard.loading = true;
-
-        const res = await fetch('api/command-center.php?action=get_customers', {
-            credentials: 'same-origin',
-            headers: { 'Accept': 'application/json' },
-            signal: controller.signal
-        });
-        if (token !== guard.token) return;
-        let data = res.ok ? await res.json() : { success: false };
-        let normalized = parseCustomerPayload(data);
-
-        if (!normalized.length) {
-            const fallbackRes = await fetch('api/get-customers.php', {
-                credentials: 'same-origin',
-                headers: { 'Accept': 'application/json' },
-                signal: controller.signal
-            });
-            if (token !== guard.token) return;
-            data = fallbackRes.ok ? await fallbackRes.json() : { success: false };
-            normalized = parseCustomerPayload(data);
+        guard.lastData = { customers };
+        guard.loaded = true;
+        if (search) search.disabled = false;
+        if (panelSelect) {
+            panelSelect.replaceChildren(new Option('All Customers', ''), ...customers.map(({ customer_code, customer_description }) =>
+                new Option(customer_description, customer_code)));
         }
-
-        if (token !== guard.token) return;
-        if (normalized.length) {
-            guard.lastData = { customers: normalized };
-            guard.loaded = true;
-            applyOptions(normalized);
+        const requested = notificationCustomerFilter;
+        syncNotificationCustomer(requested);
+        if (status) status.textContent = requested && !notificationCustomerFilter
+            ? 'Saved customer unavailable. Showing All Customers.' : '';
+    }).catch((error) => {
+        if (guard.controller === controller) {
+            if (status) status.textContent = 'Could not load customers. Use Refresh alerts to retry.';
+            console.warn('Failed to load customers for filter:', error);
         }
-    } catch (e) {
-        console.warn('Failed to load customers for filter:', e);
-    } finally {
-        if (timeoutId) clearTimeout(timeoutId);
-        guard.loading = false;
-        guard.controller = null;
-    }
+    }).finally(() => {
+        clearTimeout(timeout);
+        if (guard.controller === controller) {
+            guard.loading = false;
+            guard.controller = null;
+        }
+    });
+    return guard.promise;
 }
 
 /*
@@ -2300,15 +2346,8 @@ async function handleDefinitionSubmit(e) {
 window.AlertCenter = {
     mount: mountAlertCenter,
     unmount: unmountAlertCenter,
-    refresh: () => loadCurrentTab(),
-    setCustomerCode: (customerCode) => {
-        syncNotificationCustomer(customerCode || '');
-        if (isMounted) {
-            panelOffset = 0;
-            resetNotificationData();
-            loadCurrentTab();
-        }
-    },
+    refresh: refreshAlertCenter,
+    setCustomerCode: setAlertCustomer,
     getState: () => ({
         mounted: isMounted,
         currentTab,
@@ -2357,4 +2396,13 @@ CHANGELOG
 - Definition modal supports create and update operations
 - Refreshes pattern suggestions after definition changes
 - Increased limit to 500 alert labels, added Actions column
+2026-12-02 Codex
+- Separated saved alert filters by the current dealer.
+2026-12-03 Codex
+- Added searchable customer options and validated saved filters before fetching alerts.
+- Cancelled superseded requests on customer changes and applied sort changes before pagination.
+- Described an empty feed in terms of its available alert history.
+- Displayed alert source coverage notices alongside live supply and recorded alerts.
+- Show matching customers as a keyboard- and touch-selectable dropdown while typing.
+- Request a fresh dealer roster when the user retries an unavailable list.
 */

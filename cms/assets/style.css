@@ -108,6 +108,7 @@ body {
     border: none;
     color: var(--text-secondary);
     cursor: pointer;
+    text-decoration: none;
     font-size: 0.9rem;
     border-bottom: 2px solid transparent;
     transition: all 0.2s;
@@ -3553,6 +3554,8 @@ CHANGELOG
 }
 
 .alerts-console__header {
+    position: relative;
+    z-index: 5;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3580,8 +3583,15 @@ CHANGELOG
     justify-content: flex-end;
 }
 
-.alerts-customer-select {
-    min-width: min(420px, 100%);
+.alerts-customer-picker {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+
+.alerts-customer-search {
+    min-width: 0;
+    width: 100%;
     height: 30px;
     border: 1px solid var(--border-color);
     border-radius: 8px;
@@ -3591,7 +3601,44 @@ CHANGELOG
     font-size: 0.82rem;
 }
 
+.alerts-customer-options {
+    position: absolute;
+    inset: 100% 0 auto;
+    max-height: min(18rem, 46vh);
+    overflow-y: auto;
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0.25rem;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--bg-card);
+    color: var(--text-primary);
+}
+
+.alerts-customer-options li {
+    padding: 0.55rem 0.65rem;
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+.alerts-customer-options li:hover,
+.alerts-customer-options li[aria-selected="true"] {
+    background: var(--bg-secondary);
+    box-shadow: inset 3px 0 var(--accent-primary);
+}
+
+.alerts-customer-status {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.alerts-customer-status:empty {
+    display: none;
+}
+
 .alerts-icon-btn {
+    flex-shrink: 0;
     width: 30px;
     height: 30px;
     display: inline-flex;
@@ -3979,9 +4026,9 @@ CHANGELOG
         width: 100%;
     }
 
-    .alerts-customer-select {
-        min-width: 0;
-        flex: 1;
+    .alerts-customer-search {
+        min-height: 44px;
+        font-size: 1rem;
     }
 
     .alerts-console .notification-table--compact th,
@@ -4738,3 +4785,10 @@ CHANGELOG
     font-family: 'Fira Code', monospace;
     font-size: 0.9rem;
 }
+
+/*
+CHANGELOG
+2026-12-03 Codex
+- Kept the Alerts customer search and select readable and usable on narrow screens.
+- Styled inline customer matches for desktop and mobile Alerts.
+*/

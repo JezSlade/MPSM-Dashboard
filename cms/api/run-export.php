@@ -14,7 +14,7 @@ requireAuth();
 require_once dirname(__DIR__, 2) . '/.canonical/EndpointCatalog.php';
 
 if (!defined('MPSM_EXPORT_ENDPOINT')) {
-    define('MPSM_EXPORT_ENDPOINT', 'https://mpsm.resolutionsbydesign.us/mps-api/query');
+    define('MPSM_EXPORT_ENDPOINT', 'http://127.0.0.1:8790/mps-api/query');
 }
 
 function readJsonRequestBody(): array
@@ -38,10 +38,10 @@ function readJsonRequestBody(): array
  */
 function dispatchExportRequest(string $action, array $params): array
 {
-    $requestBody = json_encode([
+    $requestBody = encodeDashboardMpsPayload([
         'action' => $action,
         'params' => $params
-    ], JSON_UNESCAPED_SLASHES);
+    ]);
 
     if ($requestBody === false) {
         throw new Exception('Failed to encode request payload.');
@@ -346,4 +346,6 @@ CHANGELOG
 - Enabled export proxy to read HTTP error bodies (ignore_errors) and include status codes so export failures return actionable details instead of stream errors.
 2025-11-26 Codex
 - Added structured export normalization so Base64Content + MimeType payloads are delivered as downloadable files instead of JSON.
+2026-12-02 Codex
+- Scoped export requests and credentials to the authorized selected dealer.
 */

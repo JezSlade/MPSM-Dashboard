@@ -13,13 +13,14 @@ $preferences = getUserPreferences($userId);
 $theme = htmlspecialchars($preferences['theme'] ?? 'light', ENT_QUOTES, 'UTF-8');
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="<?= $theme ?>">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Alert Definitions - MPSM Dashboard</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/site-shell.css?v=<?= filemtime(__DIR__ . '/assets/site-shell.css') ?>">
     <style>
         .definitions-container {
             max-width: 1400px;
@@ -332,25 +333,13 @@ $theme = htmlspecialchars($preferences['theme'] ?? 'light', ENT_QUOTES, 'UTF-8')
     </style>
 </head>
 <body data-theme="<?= $theme ?>">
-    <header class="header">
-        <div class="container">
-            <h1><i class="fas fa-tags"></i> Alert Definitions</h1>
-            <div class="header-actions">
-                <a class="btn-icon" href="index.php" title="Back to Dashboard">
-                    <i class="fas fa-home"></i>
-                </a>
-                <a class="btn-icon" href="command-center.php" title="Command Center">
-                    <i class="fas fa-shield-alt"></i>
-                </a>
-                <button id="theme-toggle" class="btn-icon" title="Toggle theme">
-                    <i class="fas fa-moon"></i>
-                </button>
-                <button id="logout-btn" class="btn-icon" title="Logout">
-                    <i class="fas fa-sign-out-alt"></i>
-                </button>
-            </div>
-        </div>
-    </header>
+    <?php
+    $shellTitle = 'Alert Definitions';
+    $shellIcon = 'tags';
+    $shellActive = 'alerts';
+    $shellPreferences = $preferences;
+    require __DIR__ . '/partials/site-shell.php';
+    ?>
 
     <main class="definitions-container">
         <div class="stats-row">
@@ -783,6 +772,7 @@ $theme = htmlspecialchars($preferences['theme'] ?? 'light', ENT_QUOTES, 'UTF-8')
             setTimeout(() => toast.remove(), 4000);
         }
     </script>
+    <script src="assets/site-shell.js?v=<?= filemtime(__DIR__ . '/assets/site-shell.js') ?>"></script>
 </body>
 </html>
 <?php
@@ -794,5 +784,7 @@ CHANGELOG
 - Shows unmapped alerts from panel messages for easy definition creation
 - Category and search filtering
 - Stats overview for total definitions, unmapped alerts, and categories
+2026-12-02 Codex
+- Replaced the standalone header with the shared application shell and navigation.
 */
 ?>

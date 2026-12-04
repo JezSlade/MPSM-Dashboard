@@ -50,10 +50,10 @@ try {
     }
 
     // Call mps-api backend via /query endpoint
-    $payload = json_encode([
+    $payload = encodeDashboardMpsPayload([
         'action' => 'Device/List',
         'params' => $params
-    ]);
+    ], $dealerCode);
 
     // FIX BUG #5: Reduce timeout and add better error messages
     $context = stream_context_create([
@@ -66,7 +66,7 @@ try {
         ]
     ]);
 
-    $response = file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $response = file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
 
     // FIX BUG #5: Better error handling with HTTP status
     if ($response === false) {

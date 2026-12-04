@@ -44,7 +44,7 @@ try {
         'method' => 'POST', 'header' => 'Content-Type: application/json',
         'content' => $payload, 'timeout' => 20, 'ignore_errors' => true
     ]]);
-    $response = @file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
+    $response = @file_get_contents('http://127.0.0.1:8790/mps-api/query', false, $context);
     $result = json_decode($response, true);
 
     if (!$result || !($result['success'] ?? false) || empty($result['data'][0]['Code'])) {

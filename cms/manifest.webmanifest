@@ -1,0 +1,41 @@
+{
+  "id": "/cms/",
+  "name": "MPSM Dashboard",
+  "short_name": "MPSM",
+  "description": "Managed print services monitoring dashboard",
+  "start_url": "/cms/",
+  "scope": "/cms/",
+  "display": "standalone",
+  "background_color": "#121924",
+  "theme_color": "#121924",
+  "icons": [
+    {
+      "src": "/cms/assets/icons/pwa-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/cms/assets/icons/pwa-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/cms/assets/icons/pwa-icon-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Toner Alerts",
+      "short_name": "Toner",
+      "url": "/cms/toner-alerts.php"
+    }
+  ],
+  "_changelog": [
+    "2026-11-29 Codex - Added install metadata and generated MPSM app icons."
+  ]
+}

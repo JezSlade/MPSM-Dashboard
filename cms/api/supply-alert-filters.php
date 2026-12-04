@@ -81,6 +81,70 @@ if (!function_exists('supplyAlertResponseRows')) {
     }
 }
 
+if (!function_exists('buildOverPeriodDeviceListParams')) {
+    function buildOverPeriodDeviceListParams(
+        string $dealerCode,
+        string $dealerId,
+        ?string $customerCode,
+        int $pageNumber,
+        int $pageRows = 500
+    ): array {
+        $params = [
+            'FilterDealerCodes' => [$dealerCode],
+            'CommunicationStatus' => 'OverPeriod',
+            'PageNumber' => $pageNumber,
+            'PageRows' => $pageRows,
+            // The MPS wrapper injects lowercase defaults; explicitly override them too.
+            'pageNumber' => $pageNumber,
+            'pageRows' => $pageRows,
+            'SortColumn' => 'SerialNumber',
+            'SortOrder' => 'Asc',
+        ];
+        if ($dealerId !== '') {
+            $params['FilterDealerId'] = $dealerId;
+        }
+        if ($customerCode !== null && $customerCode !== '') {
+            $params['FilterCustomerCodes'] = [$customerCode];
+        }
+        return $params;
+    }
+}
+
+if (!function_exists('excludeTonerAlertsForDevices')) {
+    function excludeTonerAlertsForDevices(array $alerts, array $excludedDevices): array
+    {
+        $deviceIds = [];
+        $customerSerials = [];
+        foreach ($excludedDevices as $device) {
+            if (!is_array($device)) {
+                continue;
+            }
+            $deviceId = trim((string)($device['Id'] ?? $device['DeviceId'] ?? ''));
+            if ($deviceId !== '') {
+                $deviceIds[$deviceId] = true;
+            }
+            $serial = strtoupper(trim((string)($device['SerialNumber'] ?? '')));
+            if ($serial !== '') {
+                $customer = strtoupper(trim((string)($device['CustomerCode'] ?? $device['CustomerId'] ?? '')));
+                $customerSerials[$customer . "\0" . $serial] = true;
+            }
+        }
+
+        return array_values(array_filter($alerts, static function ($alert) use ($deviceIds, $customerSerials): bool {
+            if (!is_array($alert)) {
+                return false;
+            }
+            $deviceId = trim((string)($alert['DeviceId'] ?? $alert['Id'] ?? ''));
+            if ($deviceId !== '' && isset($deviceIds[$deviceId])) {
+                return false;
+            }
+            $serial = strtoupper(trim((string)($alert['SerialNumber'] ?? '')));
+            $customer = strtoupper(trim((string)($alert['CustomerCode'] ?? $alert['CustomerId'] ?? '')));
+            return $serial === '' || !isset($customerSerials[$customer . "\0" . $serial]);
+        }));
+    }
+}
+
 if (!function_exists('normalizeTonerColor')) {
     function normalizeTonerColor($color): string
     {
@@ -89,7 +153,7 @@ if (!function_exists('normalizeTonerColor')) {
         if (isset($codes[$normalized])) {
             return $codes[$normalized];
         }
-        if (preg_match('/^black\d*$/', $normalized)) {
+        if (preg_match('/^black(?:[\s_-]*\d+)?$/', $normalized)) {
             return 'black';
         }
         return in_array($normalized, ['cyan', 'magenta', 'yellow', 'white'], true) ? $normalized : '';
@@ -207,6 +271,7 @@ function groupTonerAlertsByDevice(array $alerts): array
         if (!isset($groups[$key])) {
             $groups[$key] = $alert;
             $groups[$key]['DeviceId'] = $deviceId;
+            $groups[$key]['TonerAlerts'] = [];
         }
         if (empty($groups[$key]['TonerEquipmentId']) || (empty($alert['TonerEquipmentIdFromDepartment'])
             && !empty($alert['TonerEquipmentId']) && !empty($groups[$key]['TonerEquipmentIdFromDepartment']))) {
@@ -218,10 +283,126 @@ function groupTonerAlertsByDevice(array $alerts): array
             'TonerColor' => $alert['TonerColor'] ?? null,
             'Percentage' => $alert['ActualResidualPercentage'] ?? $alert['InitialResidualPercentage'] ?? null,
             'TonerReadingDate' => $alert['TonerReadingDate'] ?? null,
+            'AlertOpenedDate' => tonerAlertDate($alert['AlertOpenedDate'] ?? null),
+            'AlertDateSource' => $alert['AlertDateSource'] ?? null,
+            'SupplyRecordOpenedDate' => tonerAlertDate($alert['SupplyRecordOpenedDate'] ?? null),
         ];
+
+        $openedDates = array_column($groups[$key]['TonerAlerts'], 'AlertOpenedDate');
+        $groups[$key]['AlertOpenedDate'] = oldestTonerAlertOpenedDate($openedDates);
+        $supplyDates = array_column($groups[$key]['TonerAlerts'], 'SupplyRecordOpenedDate');
+        $groups[$key]['SupplyRecordOpenedDate'] = oldestTonerAlertOpenedDate($supplyDates);
     }
 
     return array_values($groups);
+}
+
+function oldestTonerAlertOpenedDate(array $dates): ?string
+{
+    $valid = [];
+    foreach ($dates as $date) {
+        $normalized = tonerAlertDate($date);
+        if ($normalized !== null) {
+            $valid[] = ['date' => $normalized, 'timestamp' => strtotime($normalized)];
+        }
+    }
+    if (!$valid) {
+        return null;
+    }
+
+    usort($valid, static fn(array $a, array $b): int => $a['timestamp'] <=> $b['timestamp']);
+    return $valid[0]['date'];
+}
+
+function isClosedNonTonerAlert(array $alert): bool
+{
+    if (tonerAlertDate($alert['Closed'] ?? null) === null) {
+        return false;
+    }
+    $code = (string)($alert['Code'] ?? '');
+    $description = strtolower((string)($alert['Description'] ?? ''));
+    $isTonerLevel = preg_match('/(^|\D)(1101|1104)(\D|$)/', $code)
+        || (str_contains($description, 'toner')
+            && preg_match('/\b(low|empty|depleted|exhausted|almost empty)\b/', $description));
+    return !$isTonerLevel;
+}
+
+function normalizeTonerDeviceSort(string $sortBy, string $sortDirection): array
+{
+    $allowed = ['toner', 'model', 'equipmentId', 'serial', 'location', 'daysOpen'];
+    if (!in_array($sortBy, $allowed, true)) {
+        $sortBy = 'daysOpen';
+    }
+
+    return [$sortBy, strtolower($sortDirection) === 'asc' ? 'asc' : 'desc'];
+}
+
+function tonerDeviceSortValue(array $device, string $sortBy)
+{
+    if ($sortBy === 'toner') {
+        $levels = [];
+        foreach ($device['TonerAlerts'] ?? [] as $alert) {
+            $level = $alert['Percentage'] ?? null;
+            if (is_numeric($level)) {
+                $levels[] = (float)$level;
+            }
+        }
+        return $levels ? min($levels) : null;
+    }
+
+    if ($sortBy === 'daysOpen') {
+        $date = tonerAlertDate($device['AlertOpenedDate'] ?? null)
+            ?? tonerAlertDate($device['SupplyRecordOpenedDate'] ?? null);
+        $timestamp = $date === null ? false : strtotime($date);
+        return $timestamp === false ? null : -$timestamp;
+    }
+
+    $value = match ($sortBy) {
+        'model' => trim((string)($device['ProductBrand'] ?? '') . ' ' . (string)($device['ProductModel'] ?? '')),
+        'equipmentId' => trim((string)($device['TonerEquipmentId'] ?? '')),
+        'serial' => trim((string)($device['SerialNumber'] ?? '')),
+        'location' => trim((string)($device['TonerLocation'] ?? '')),
+        default => '',
+    };
+    return $value === '' ? null : $value;
+}
+
+function compareTonerDeviceSortValues($left, $right): int
+{
+    if (is_numeric($left) && is_numeric($right)) {
+        return (float)$left <=> (float)$right;
+    }
+    return strnatcasecmp((string)$left, (string)$right);
+}
+
+function sortGroupedTonerDevices(array &$devices, string $sortBy, string $sortDirection): void
+{
+    [$sortBy, $sortDirection] = normalizeTonerDeviceSort($sortBy, $sortDirection);
+    usort($devices, static function (array $a, array $b) use ($sortBy, $sortDirection): int {
+        $aValue = tonerDeviceSortValue($a, $sortBy);
+        $bValue = tonerDeviceSortValue($b, $sortBy);
+
+        if ($aValue === null && $bValue !== null) {
+            return 1;
+        }
+        if ($aValue !== null && $bValue === null) {
+            return -1;
+        }
+
+        $comparison = $aValue === null ? 0 : compareTonerDeviceSortValues($aValue, $bValue);
+        if ($comparison !== 0) {
+            return $sortDirection === 'desc' ? -$comparison : $comparison;
+        }
+
+        $serialComparison = strnatcasecmp(
+            trim((string)($a['SerialNumber'] ?? '')),
+            trim((string)($b['SerialNumber'] ?? ''))
+        );
+        if ($serialComparison !== 0) {
+            return $serialComparison;
+        }
+        return strnatcasecmp((string)($a['DeviceId'] ?? ''), (string)($b['DeviceId'] ?? ''));
+    });
 }
 
 if (!function_exists('tonerMaintenanceOpenedDate')) {
@@ -291,6 +472,18 @@ if (!function_exists('tonerMaintenanceOpenedDate')) {
         usort($candidates, static fn(array $a, array $b): int => $a['timestamp'] <=> $b['timestamp']);
         return $candidates[0]['date'];
     }
+}
+
+function tonerMaintenanceOpenedDates(array $alerts): array
+{
+    $openedDates = [];
+    foreach (['black', 'cyan', 'magenta', 'yellow', 'white'] as $color) {
+        $opened = tonerMaintenanceOpenedDate($alerts, $color, true);
+        if ($opened !== null) {
+            $openedDates[$color] = $opened;
+        }
+    }
+    return $openedDates;
 }
 
 function sortTonerAlertsByReadingDate(array &$alerts): void
@@ -394,4 +587,13 @@ CHANGELOG
 - Require an active, unambiguous color match and a timezone-qualified opening date when verifying age.
 - Sort the device list by recent toner readings when the list lacks verified opening dates.
 - Derive the latest observed low-toner run and its crossing bounds from normalized history.
+2026-11-29 Codex
+- Preserve per-cartridge opening dates while grouping and expose the oldest active device date.
+- Resolve verified active maintenance dates by color, including spaced black cartridge slots.
+- Preserve each current supply record's initial date for a clearly labelled age fallback.
+2026-11-30 Codex
+- Aggregate the oldest supply opening per grouped device and add stable, missing-last device sorting helpers.
+- Identify closed non-toner-level maintenance alerts for the drilldown history.
+2026-11-30 Codex
+- Add official over-period device request parameters and exact device/customer alert exclusion.
 */

@@ -112,10 +112,7 @@ try {
         $params[':cutoff'] = $cutoff;
     }
 
-    if ($customerCode !== null) {
-        $conditions[] = "pm.customer_code = :customerCode";
-        $params[':customerCode'] = $customerCode;
-    }
+    $conditions[] = selectedDealerCustomerCondition('pm.customer_code', $params, $customerCode, 'panel_customer');
 
     if ($conditions) {
         $sql .= " WHERE " . implode(' AND ', $conditions);
@@ -134,7 +131,7 @@ try {
 
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
     $deviceMetaBySerial = [];
-    if (!empty($rows) && tableExists($pdo, $devicesTable)) {
+    if (!empty($rows) && selectedDealerOwnsDatabaseCache($pdo) && tableExists($pdo, $devicesTable)) {
         $serials = array_values(array_unique(array_filter(array_map(static function ($row) {
             return trim((string)($row['device_serial'] ?? ''));
         }, $rows))));
@@ -255,4 +252,6 @@ CHANGELOG
 - Added department (physical location) to panel message responses via cache join/payload fallback and ensured human-readable alert display names take precedence over raw codes.
 2025-11-24 Codex
 - Added optional customerCode filter support and wired bindings for combined hours/customer queries to keep monitor views scoped.
+2026-12-02 Codex
+- Restricted panel-message rows to selected-dealer customers and disabled enrichment from a cache owned by another dealer.
 */

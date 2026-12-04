@@ -211,7 +211,13 @@ class MPSMonitorEngine {
             return $this->errorResponse('Invalid endpoint', self::ERR_VALIDATION);
         }
 
-        $cacheQuery = $queryParams;
+        // Cache-only scope. The vendor receives the original query parameters.
+        $cacheQuery = [
+            'credential_scope' => hash('sha256', serialize(array_intersect_key(self::$config, array_flip([
+                'USERNAME', 'PASSWORD', 'CLIENT_ID', 'CLIENT_SECRET', 'MPS_API_KEY'
+            ])))),
+            'query' => $queryParams,
+        ];
         $cacheBody = $data;
         $actionName = $options['actionName'] ?? null;
         $bypassCache = isset($options['bypassCache']) ? (bool) $options['bypassCache'] : false;
@@ -2338,3 +2344,9 @@ class MPSMonitorEngine {
         ];
     }
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Isolated API action cache reads and writes by effective vendor credentials.
+*/

@@ -62,10 +62,8 @@ function mpsm_deep_load_cached_device(PDO $pdo, string $prefix, string $deviceId
         return null;
     }
 
-    if ($customerCode !== '') {
-        $where .= ' AND customer_code = :customer';
-        $params[':customer'] = $customerCode;
-    }
+    $customerScope = selectedDealerCustomerCondition('customer_code', $params, $customerCode);
+    $where .= " AND {$customerScope}";
 
     $stmt = $pdo->prepare("
         SELECT serial_number, customer_code, device_data, cached_at
@@ -307,12 +305,9 @@ function mpsm_deep_panel_history(PDO $pdo, string $prefix, string $serialNumber,
         ];
     }
 
-    $fallbackParams = [];
-    $fallbackWhere = '1=1';
-    if ($customerCode !== '') {
-        $fallbackWhere .= ' AND customer_code = :customer';
-        $fallbackParams[':customer'] = $customerCode;
-    }
+    $fallbackParams = $params;
+    unset($fallbackParams[':serial']);
+    $fallbackWhere = $customerScope;
 
     $fallbackWindow = min(2000, max(300, ($limit + $offset) * 4));
     $fallbackStmt = $pdo->prepare("
@@ -364,15 +359,21 @@ if ($deviceId === '' && $serialNumber === '') {
 }
 
 try {
+    if ($customerCode !== '') {
+        requireSelectedDealerCustomer($customerCode);
+    }
     $pdo = getDatabase();
     $prefix = DB_PREFIX;
+    $dealerOwnsCache = selectedDealerOwnsDatabaseCache($pdo);
 
-    if (!mpsm_deep_table_exists($pdo, $prefix . 'cache_devices')) {
+    if ($dealerOwnsCache && !mpsm_deep_table_exists($pdo, $prefix . 'cache_devices')) {
         jsonError('Device cache is not initialized', 503);
     }
 
-    $drilldownTableExists = mpsm_deep_table_exists($pdo, $prefix . 'cache_device_drilldown');
-    $cacheDevice = mpsm_deep_load_cached_device($pdo, $prefix, $deviceId, $serialNumber, $customerCode);
+    $drilldownTableExists = $dealerOwnsCache && mpsm_deep_table_exists($pdo, $prefix . 'cache_device_drilldown');
+    $cacheDevice = $dealerOwnsCache
+        ? mpsm_deep_load_cached_device($pdo, $prefix, $deviceId, $serialNumber, $customerCode)
+        : [];
     $device = $cacheDevice['device'] ?? null;
     $deviceCachedAt = $cacheDevice['cached_at'] ?? null;
 
@@ -382,27 +383,42 @@ try {
         $deviceId = mpsm_dd_device_id($device, $deviceId);
     }
 
-    $cacheDrilldown = $drilldownTableExists ? mpsm_deep_load_cached_drilldown($pdo, $prefix, $serialNumber) : null;
+    $cacheDrilldown = $device && $drilldownTableExists ? mpsm_deep_load_cached_drilldown($pdo, $prefix, $serialNumber) : null;
     $drilldown = $cacheDrilldown['drilldown'] ?? null;
 
-    if (!$device && $drilldown) {
-        $deviceCandidate = mpsm_dd_extract_device_from_drilldown($drilldown);
-        if ($deviceCandidate) {
-            $device = $deviceCandidate;
-            $serialNumber = mpsm_dd_device_serial($device, $serialNumber);
-            $customerCode = mpsm_dd_customer_code($device, $customerCode);
-            $deviceId = mpsm_dd_device_id($device, $deviceId);
-        }
-    }
-
     $refreshErrors = [];
-    if ($refresh) {
-        $seed = $device ?: [
-            'Id' => $deviceId,
-            'SerialNumber' => $serialNumber,
-            'CustomerCode' => $customerCode
-        ];
-        $enriched = mpsm_dd_enrich_device_payload($seed, [
+    if ($refresh || !$device) {
+        if (!$device && $deviceId === '') {
+            $listed = queryMpsApi('Device/List', [
+                'FilterDealerId' => getSelectedDealer()['dealerId'],
+                'SerialNumber' => $serialNumber,
+                'PageNumber' => 1, 'PageRows' => 100,
+                'SortColumn' => 'SerialNumber', 'SortOrder' => 'Asc',
+            ]);
+            foreach (extractDevicesFromResponse($listed) as $candidate) {
+                if (strcasecmp(mpsm_dd_device_serial($candidate), $serialNumber) === 0
+                    && ($customerCode === '' || mpsm_dd_customer_code($candidate) === $customerCode)) {
+                    $deviceId = mpsm_dd_device_id($candidate);
+                    break;
+                }
+            }
+        }
+        if (!$device) {
+            $live = $deviceId === '' ? null : callMPSQuery('Device/Get', ['Id' => $deviceId]);
+            $device = mpsm_dd_unwrap_result($live ?? []);
+            if (!is_array($device) || !mpsm_dd_device_id($device)) {
+                jsonError('Device not found in the selected dealer.', 404);
+            }
+            if (isset($device['DealerCode']) && $device['DealerCode'] !== getSelectedDealer()['dealerCode']) {
+                jsonError('Device not found in the selected dealer.', 404);
+            }
+            if ($customerCode !== '' && mpsm_dd_customer_code($device) !== $customerCode) {
+                jsonError('Device not found under this customer.', 404);
+            }
+            $serialNumber = mpsm_dd_device_serial($device);
+            $customerCode = mpsm_dd_customer_code($device);
+        }
+        $enriched = mpsm_dd_enrich_device_payload($device, [
             'deviceId' => $deviceId,
             'serialNumber' => $serialNumber,
             'customerCode' => $customerCode
@@ -418,7 +434,7 @@ try {
             $deviceId = mpsm_dd_device_id($device, $deviceId);
         }
 
-        if ($serialNumber !== '' && $drilldownTableExists) {
+        if ($serialNumber !== '' && $cacheDevice && $drilldownTableExists) {
             mpsm_dd_save_drilldown($pdo, $prefix . 'cache_device_drilldown', 'serial_number', $serialNumber, $drilldown);
             $cacheDrilldown = mpsm_deep_load_cached_drilldown($pdo, $prefix, $serialNumber);
         }
@@ -481,4 +497,6 @@ CHANGELOG
 - Reworked device drill-down as cache-first by default, added targeted refresh,
   normalized maintenance/supply/counter/alert sections, and replaced the global
   latest-300 panel scan with indexed device history plus bounded fallback.
+2026-12-02 Codex
+- Forced live selected-dealer enrichment when the shared device cache belongs to another dealer.
 */

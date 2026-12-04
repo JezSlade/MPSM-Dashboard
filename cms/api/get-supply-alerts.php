@@ -11,7 +11,8 @@ require_once __DIR__ . '/supply-alert-filters.php';
 
 requireAuth();
 
-$dealerCode = $_GET['dealerCode'] ?? DEFAULT_DEALER_CODE;
+$dealer = getSelectedDealer();
+$dealerCode = $dealer['dealerCode'];
 $customerCode = $_GET['customerCode'] ?? null; // Optional - null returns all customers
 $supplyType = $_GET['supplyType'] ?? null; // Optional - null returns all types (ManteinanceKit, PhotoConductor, Toner)
 $pageNumber = isset($_GET['pageNumber']) ? (int)$_GET['pageNumber'] : 1;
@@ -20,6 +21,9 @@ $sortColumn = $_GET['sortColumn'] ?? 'InitialDate';
 $sortOrder = $_GET['sortOrder'] ?? 'Desc';
 $currentOnly = filter_var($_GET['currentOnly'] ?? false, FILTER_VALIDATE_BOOLEAN);
 $groupByDevice = filter_var($_GET['groupByDevice'] ?? false, FILTER_VALIDATE_BOOLEAN);
+$deviceSort = is_string($_GET['deviceSort'] ?? null) ? $_GET['deviceSort'] : 'daysOpen';
+$deviceSortOrder = is_string($_GET['deviceSortOrder'] ?? null) ? $_GET['deviceSortOrder'] : 'desc';
+[$deviceSort, $deviceSortOrder] = normalizeTonerDeviceSort($deviceSort, $deviceSortOrder);
 
 if ($pageNumber < 1) {
     $pageNumber = 1;
@@ -75,6 +79,28 @@ try {
             $upstreamPage++;
         } while ($items && (($upstreamPage - 1) * $upstreamRows) < $upstreamTotal && $upstreamPage <= 100);
 
+        $dealerId = $dealer['dealerId'];
+        $overPeriodDevices = [];
+        $statusPage = 1;
+        $statusRows = 500;
+        do {
+            $statusData = queryMpsApi('Device/List', buildOverPeriodDeviceListParams(
+                (string)$dealerCode,
+                $dealerId,
+                is_string($customerCode) ? $customerCode : null,
+                $statusPage,
+                $statusRows
+            ), $_SESSION['user_id'], (string)$dealerCode);
+            $statusItems = supplyAlertResponseRows($statusData);
+            $overPeriodDevices = array_merge($overPeriodDevices, $statusItems);
+            $statusTotal = (int)($statusData['meta']['total_rows'] ?? count($statusItems));
+            $statusPage++;
+        } while ($statusItems && (($statusPage - 1) * $statusRows) < $statusTotal && $statusPage <= 100);
+
+        $alertsBeforeStatusFilter = count($filtered);
+        $filtered = excludeTonerAlertsForDevices($filtered, $overPeriodDevices);
+        $excludedOverPeriodAlerts = $alertsBeforeStatusFilter - count($filtered);
+
         $historyBySerial = [];
         $serials = array_values(array_unique(array_filter(array_map(
             static fn(array $alert): string => strtoupper(trim((string)($alert['SerialNumber'] ?? ''))),
@@ -91,9 +117,11 @@ try {
                     $historyParams[$placeholder] = $serial;
                 }
                 $historyTable = DB_PREFIX . 'panel_messages';
+                $historyScope = selectedDealerCustomerCondition('customer_code', $historyParams, $customerCode);
                 $historySql = "SELECT device_serial, received_at, maintenance_alert_code, panel_configuration, payload
                     FROM {$historyTable}
                     WHERE device_serial IN (" . implode(',', $placeholders) . ")
+                      AND {$historyScope}
                       AND maintenance_alert_code IN ('1101', '1104')
                     ORDER BY received_at DESC";
                 $historyStmt = $pdo->prepare($historySql);
@@ -120,6 +148,7 @@ try {
         if ($groupByDevice) {
             sortTonerAlertsByReadingDate($filtered);
             $filtered = groupTonerAlertsByDevice($filtered);
+            sortGroupedTonerDevices($filtered, $deviceSort, $deviceSortOrder);
         } else {
             sortTonerAlertsByOpenedDate($filtered);
         }
@@ -129,6 +158,7 @@ try {
             'alerts' => $alerts,
             'total' => $total,
             'page' => ['number' => $pageNumber, 'size' => $pageRows],
+            'excludedOverPeriodAlerts' => $excludedOverPeriodAlerts,
         ] + ($groupByDevice ? ['alertTotal' => $alertTotal] : []));
         return;
     }
@@ -171,4 +201,10 @@ CHANGELOG
 - Add optional device grouping before pagination for the Toner Alerts page.
 2026-11-28 Codex
 - Order grouped alerts by reading time without treating supply dates or panel receipts as opening dates.
+2026-11-30 Codex
+- Sort the complete grouped device result by a validated device column before pagination.
+2026-11-30 Codex
+- Exclude devices classified by MPS Monitor as over-period before grouping or pagination.
+2026-12-02 Codex
+- Derived both dealer code and ID from the saved dealer.
 */

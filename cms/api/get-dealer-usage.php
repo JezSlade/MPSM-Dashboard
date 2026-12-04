@@ -7,14 +7,8 @@
 require '../config.php';
 require '../functions.php';
 
-// Auth bypass: Allow secret parameter for programmatic access
-$bypassSecret = 'DEALER_API_2025';
-$providedSecret = $_GET['secret'] ?? $_POST['secret'] ?? '';
-$authBypassed = ($providedSecret === $bypassSecret);
-
-if (!$authBypassed) {
-    requireAuth();
-}
+requireAuth();
+session_write_close();
 
 $forceRefresh = isset($_GET['force']) && $_GET['force'] === '1';
 
@@ -44,6 +38,10 @@ try {
     $prefix = DB_PREFIX;
     $pageTable = $prefix . 'cache_page_volume';
     $deviceTable = $prefix . 'cache_devices';
+    $dealerCacheAvailable = selectedDealerOwnsDatabaseCache($pdo);
+    if (!$dealerCacheAvailable) {
+        jsonError('Usage metrics are unavailable because this dealer has no local usage cache.', 409);
+    }
 
     $usage = [
         'monthlyMonoManaged' => 0,
@@ -85,8 +83,8 @@ try {
         ]
     ];
 
-    $hasPageTable = tableExists($pdo, $pageTable);
-    $hasDeviceTable = tableExists($pdo, $deviceTable);
+    $hasPageTable = $dealerCacheAvailable && tableExists($pdo, $pageTable);
+    $hasDeviceTable = $dealerCacheAvailable && tableExists($pdo, $deviceTable);
     $usage['_tables']['pageVolume'] = $hasPageTable;
     $usage['_tables']['devices'] = $hasDeviceTable;
 
@@ -361,7 +359,7 @@ try {
     }
 
     $drilldownTable = $prefix . 'cache_device_drilldown';
-    if (tableExists($pdo, $drilldownTable)) {
+    if ($dealerCacheAvailable && tableExists($pdo, $drilldownTable)) {
         $stmt = $pdo->query("
             SELECT serial_number, drilldown_data
             FROM {$drilldownTable}
@@ -558,15 +556,16 @@ try {
         }
     }
 
-    if (($usage['consumables']['totalAlerts'] ?? 0) === 0 && tableExists($pdo, $panelMessagesTable)) {
+    if (($usage['consumables']['totalAlerts'] ?? 0) === 0 && $dealerCacheAvailable && tableExists($pdo, $panelMessagesTable)) {
         try {
+            $scope = "EXISTS (SELECT 1 FROM {$deviceTable} cd WHERE cd.customer_code = pm.customer_code)";
             $summaryRow = $pdo->query("
                 SELECT
                     COUNT(*) AS total_alerts,
                     COUNT(DISTINCT device_serial) AS devices_with_alerts,
                     COUNT(DISTINCT customer_code) AS customers_with_alerts
-                FROM {$panelMessagesTable}
-                WHERE received_at >= NOW() - INTERVAL 30 DAY
+                FROM {$panelMessagesTable} pm
+                WHERE received_at >= NOW() - INTERVAL 30 DAY AND {$scope}
             ")->fetch(PDO::FETCH_ASSOC);
 
             $usage['consumables']['totalAlerts'] = (int)($summaryRow['total_alerts'] ?? 0);
@@ -578,8 +577,8 @@ try {
                 SELECT
                     COALESCE(NULLIF(maintenance_alert_code, ''), 'Unknown') AS family,
                     COUNT(*) AS count
-                FROM {$panelMessagesTable}
-                WHERE received_at >= NOW() - INTERVAL 30 DAY
+                FROM {$panelMessagesTable} pm
+                WHERE received_at >= NOW() - INTERVAL 30 DAY AND {$scope}
                 GROUP BY family
                 ORDER BY count DESC
                 LIMIT 8
@@ -596,8 +595,8 @@ try {
                     COALESCE(NULLIF(customer_description, ''), customer_code, 'Unknown customer') AS customer_name,
                     COALESCE(NULLIF(customer_code, ''), 'UNKNOWN') AS customer_code,
                     COUNT(*) AS count
-                FROM {$panelMessagesTable}
-                WHERE received_at >= NOW() - INTERVAL 30 DAY
+                FROM {$panelMessagesTable} pm
+                WHERE received_at >= NOW() - INTERVAL 30 DAY AND {$scope}
                 GROUP BY customer_code, customer_name
                 ORDER BY count DESC
                 LIMIT 8
@@ -704,7 +703,7 @@ try {
         }
     }
 
-    if (empty($usage['topUsedDevices']) && $hasDeviceTable && tableExists($pdo, $panelMessagesTable)) {
+    if (empty($usage['topUsedDevices']) && $hasDeviceTable && $dealerCacheAvailable && tableExists($pdo, $panelMessagesTable)) {
         $fallbackSql = "
             SELECT
                 cd.serial_number,
@@ -891,3 +890,9 @@ function sortCountsToList(array $counts, string $labelKey): array
     }
     return array_slice($rows, 0, 8);
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Disabled shared SQL usage sources unless the cache belongs to the selected dealer; response caching is dealer-namespaced automatically.
+*/

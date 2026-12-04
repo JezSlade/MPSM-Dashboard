@@ -18,6 +18,7 @@ if (empty($customerCode)) {
 }
 
 try {
+    requireSelectedDealerCustomer((string)$customerCode);
     $pdo = getDatabase();
     $table = DB_PREFIX . 'panel_messages';
 
@@ -50,4 +51,6 @@ try {
 CHANGELOG
 2025-11-25 Codex
 - Ensured alert count API remains customer-filtered and added changelog for auditability.
+2026-12-02 Codex
+- Rejected alert-count requests for customers outside the selected dealer.
 */

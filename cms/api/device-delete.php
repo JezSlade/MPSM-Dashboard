@@ -40,6 +40,9 @@ try {
     $cacheRowsAffected = 0;
     try {
         $pdo = getDatabase();
+        if (!selectedDealerOwnsDatabaseCache($pdo)) {
+            throw new RuntimeException('Selected dealer does not own the local device cache');
+        }
         $where = [];
         $cacheParams = [];
 
@@ -92,3 +95,9 @@ try {
     logDeviceCrudAction('delete', $params, null, 'error', $exception->getMessage());
     jsonError('Failed to delete device: ' . $exception->getMessage());
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Prevented a device deletion from mutating a SQL cache owned by another dealer.
+*/

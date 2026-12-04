@@ -25,6 +25,8 @@ if (empty($serialNumber)) {
 try {
     $pdo = getDatabase();
     $table = DB_PREFIX . 'panel_messages';
+    $params = [':serialNumber' => $serialNumber];
+    $scope = selectedDealerCustomerCondition('customer_code', $params);
 
     // Get most recent messages for this device
     $sql = "SELECT
@@ -39,12 +41,14 @@ try {
                 payload,
                 processed
             FROM {$table}
-            WHERE device_serial = :serialNumber
+            WHERE device_serial = :serialNumber AND {$scope}
             ORDER BY received_at DESC
             LIMIT :limit";
 
     $stmt = $pdo->prepare($sql);
-    $stmt->bindValue(':serialNumber', $serialNumber, PDO::PARAM_STR);
+    foreach ($params as $name => $value) {
+        $stmt->bindValue($name, $value, PDO::PARAM_STR);
+    }
     $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
     $stmt->execute();
 
@@ -77,3 +81,9 @@ try {
 } catch (Exception $e) {
     jsonError("Failed to retrieve panel history: " . $e->getMessage());
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Scoped panel history to the selected dealer even when serial numbers overlap.
+*/

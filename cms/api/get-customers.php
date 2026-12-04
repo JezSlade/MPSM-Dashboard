@@ -9,18 +9,8 @@ require '../functions.php';
 
 requireAuth();
 
-$dealerCode = $_GET['dealerCode'] ?? DEFAULT_DEALER_CODE;
-
 try {
-    $data = queryMpsApi('Customer/GetCustomers', [
-        'DealerCode' => $dealerCode,
-        'PageNumber' => 1,
-        'PageRows' => 500,
-        'SortColumn' => 'Description',
-        'SortOrder' => 'Asc'
-    ], $_SESSION['user_id']);
-
-    $customers = $data['data']['Items'] ?? $data['data'] ?? [];
+    $customers = getSelectedDealerCustomers(null, ($_GET['refresh'] ?? '') === '1');
 
     jsonSuccess([
         'customers' => $customers,
@@ -35,4 +25,8 @@ CHANGELOG
 2026-10-21 Claude
 - Switched to shared queryMpsApi() helper so a saved personal MPS Monitor login
   is used for dealers the shared service account cannot access (dealer switcher).
+2026-12-02 Codex
+- Reused the selected-dealer customer scope for the dropdown and alert filters.
+2026-12-03 Codex
+- Let an explicit roster retry bypass the session and vendor proxy caches.
 */

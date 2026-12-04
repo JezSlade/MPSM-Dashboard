@@ -35,6 +35,16 @@ try {
 
     $table = DB_PREFIX . 'panel_messages';
     $devicesTable = DB_PREFIX . 'cache_devices';
+    $useDeviceCache = selectedDealerOwnsDatabaseCache($pdo);
+    $departmentSql = $useDeviceCache ? "COALESCE(
+                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.Department')),
+                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.department')),
+                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.OfficeDescription')),
+                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.Note'))
+                   )" : 'NULL';
+    $deviceJoin = $useDeviceCache ? "LEFT JOIN {$devicesTable} cd ON cd.serial_number = pm.device_serial" : '';
+    $params = [':id' => $id];
+    $customerScope = selectedDealerCustomerCondition('pm.customer_code', $params, null, 'panel_detail_customer');
     $sql = "SELECT pm.id,
                    pm.received_at,
                    pm.customer_code,
@@ -45,19 +55,16 @@ try {
                    pm.panel_configuration,
                    pm.processed,
                    pm.payload,
-                   COALESCE(
-                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.Department')),
-                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.department')),
-                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.OfficeDescription')),
-                       JSON_UNQUOTE(JSON_EXTRACT(cd.device_data, '$.Note'))
-                   ) AS department
+                   {$departmentSql} AS department
             FROM {$table} pm
-            LEFT JOIN {$devicesTable} cd ON cd.serial_number = pm.device_serial
-            WHERE pm.id = :id
+            {$deviceJoin}
+            WHERE pm.id = :id AND {$customerScope}
             LIMIT 1";
 
     $stmt = $pdo->prepare($sql);
-    $stmt->bindValue(':id', $id, PDO::PARAM_INT);
+    foreach ($params as $key => $value) {
+        $stmt->bindValue($key, $value, $key === ':id' ? PDO::PARAM_INT : PDO::PARAM_STR);
+    }
     $stmt->execute();
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -103,5 +110,7 @@ try {
 CHANGELOG
 2025-11-26 Codex
 - Added get-panel-message.php to fetch a single panel message by id for efficient payload modal rendering.
+2026-12-02 Codex
+- Restricted message lookup to selected-dealer customers and disabled enrichment from a cache owned by another dealer.
 */
 

@@ -1,142 +1,142 @@
 <?php
 declare(strict_types=1);
 
-/**
- * MPSM Panel Message Callback Receiver
- *
- * Accepts POSTed JSON payloads from the MPS Monitor callback system,
- * persists the raw payload for later analysis, and provides a simple
- * acknowledgement response.
- */
-
+/** MPS Monitor panel webhook. Only configured dealer credentials can submit events. */
 define('MPS_ENGINE_ACCESS', true);
-
-require_once dirname(__DIR__, 1) . '/config.php';     // Loads .env-backed engine config
-require_once dirname(__DIR__, 2) . '/cms/config.php'; // Provides DB constants/session settings
-require_once dirname(__DIR__, 2) . '/cms/functions.php';
+ini_set('display_errors', '0');
 require_once __DIR__ . '/panel-message-common.php';
 require_once __DIR__ . '/payload-sanitizer.php';
-require_once __DIR__ . '/command-center-engine.php';  // Command Center for notifications
 
-$debugLogId = createPanelCallbackDebugLog();
-
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    updatePanelCallbackDebugLog($debugLogId, 'ERROR', 'Method Not Allowed', 405, null);
-    respondError('Method Not Allowed', 405);
+function panelCallbackReply(int $status, array $data): never
+{
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    http_response_code($status);
+    echo json_encode($data);
+    exit;
 }
 
-$contentType = $_SERVER['CONTENT_TYPE'] ?? $_SERVER['HTTP_CONTENT_TYPE'] ?? '';
-if (stripos($contentType, 'application/json') === false) {
-    updatePanelCallbackDebugLog($debugLogId, 'ERROR', 'Invalid Content-Type', 415, null);
-    respondError('Content-Type must be application/json', 415);
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    panelCallbackReply(405, ['success' => false, 'error' => 'Method not allowed']);
+}
+$credential = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+if (!preg_match('/^Bearer ([a-f0-9]{64})$/iD', $credential, $matches)) {
+    panelCallbackReply(401, ['success' => false, 'error' => 'Unauthorized']);
+}
+$configured = @file_get_contents('/etc/mpsm/panel-callbacks.json');
+$principals = json_decode($configured === false ? '' : $configured, true);
+$principal = null;
+$fingerprint = hash('sha256', $matches[1]);
+foreach (is_array($principals) ? $principals : [] as $entry) {
+    if (hash_equals((string)($entry['credential_sha256'] ?? ''), $fingerprint)) {
+        $principal = $entry;
+        break;
+    }
+}
+if (!$principal) {
+    panelCallbackReply(401, ['success' => false, 'error' => 'Unauthorized']);
 }
 
-$rawBody = file_get_contents('php://input');
-if ($rawBody === false || trim($rawBody) === '') {
-    updatePanelCallbackDebugLog($debugLogId, 'ERROR', 'Empty request body', 400, $rawBody ?: null);
-    respondError('Empty request body');
+$contentType = trim(explode(';', (string)($_SERVER['CONTENT_TYPE'] ?? ''), 2)[0]);
+if (strcasecmp($contentType, 'application/json') !== 0) {
+    panelCallbackReply(415, ['success' => false, 'error' => 'JSON required']);
+}
+$raw = file_get_contents('php://input', false, null, 0, 65537);
+if ($raw === false || strlen($raw) > 65536) {
+    panelCallbackReply(413, ['success' => false, 'error' => 'Payload too large']);
+}
+$payload = json_decode(sanitizeRawPayload($raw), true, 64, JSON_INVALID_UTF8_SUBSTITUTE);
+if (!is_array($payload) || array_is_list($payload)) {
+    panelCallbackReply(400, ['success' => false, 'error' => 'Expected a JSON object']);
+}
+foreach (array_keys($payload) as $key) {
+    if (in_array(strtolower((string)$key), ['secret', 'callbacksecret', 'authorization'], true)) {
+        unset($payload[$key]);
+    }
 }
 
-$sanitizedBody = sanitizeRawPayload($rawBody);
-
-try {
-    $decoded = json_decode($sanitizedBody, true, 512, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-} catch (\JsonException $exception) {
-    $errorMsg = 'Invalid JSON: ' . $exception->getMessage();
-    logInvalidJsonPayloadSample($debugLogId, $rawBody, $sanitizedBody, $exception);
-    updatePanelCallbackDebugLog($debugLogId, 'ERROR', $errorMsg, 400, $rawBody);
-    respondError($errorMsg);
+$dealer = (string)$principal['dealer'];
+$customerCode = trim((string)($payload['customer']['code'] ?? $payload['Customer_Code'] ?? ''));
+$claimedDealer = trim((string)($payload['dealer']['code'] ?? $payload['Dealer_Code'] ?? ''));
+if (!isset($principal['customers'][$customerCode]) || ($claimedDealer !== '' && $claimedDealer !== $dealer)) {
+    panelCallbackReply(403, ['success' => false, 'error' => 'Customer is outside the callback dealer scope']);
 }
-
-if (!is_array($decoded)) {
-    $actualType = gettype($decoded);
-    $errorMsg = "Invalid JSON payload: Expected object/array, received {$actualType}";
-    updatePanelCallbackDebugLog($debugLogId, 'ERROR', $errorMsg, 400, $rawBody);
-    respondError($errorMsg);
+$serial = truncateField(extractDeviceSerial($payload), 150);
+$alertCode = truncateField($payload['maintenanceAlert']['code'] ?? $payload['MaintenanceAlert_Code'] ?? null, 150);
+if ($serial === null || $alertCode === null) {
+    panelCallbackReply(422, ['success' => false, 'error' => 'Device serial and maintenance alert code required']);
 }
+$alertId = truncateField($payload['maintenanceAlert']['id'] ?? $payload['MaintenanceAlert_Id'] ?? null, 150);
+$customerName = truncateField($principal['customers'][$customerCode], 255);
+$panelConfiguration = truncateField($payload['maintenanceAlert']['panelConfiguration'] ?? $payload['PanelMessageConfiguration_Description'] ?? null, 255);
+$installedProduct = $payload['installedProduct'] ?? [];
+$message = [
+    'device_serial' => $serial,
+    'device_identifier' => truncateField($installedProduct['assetNumber'] ?? $installedProduct['systemName'] ?? $payload['InstalledProduct_AssetNumber'] ?? $serial, 150),
+    'device_model' => truncateField(($installedProduct['product']['brand'] ?? '') . ' ' . ($installedProduct['product']['model'] ?? ''), 150),
+    'maintenance_alert_code' => $alertCode,
+    'maintenance_alert_id' => $alertId,
+    'maintenance_alert_description' => truncateField($payload['maintenanceAlert']['description'] ?? $payload['MaintenanceAlert_Description'] ?? null, 500),
+    'customer_code' => $customerCode,
+    'customer_description' => $customerName,
+    'panel_configuration' => $panelConfiguration,
+];
 
-// Lightweight shared-secret validation since the upstream cannot set headers.
-// Support both lowercase and uppercase variants due to MPS Monitor sending "Secret" (capital S)
-$providedSecret = $decoded['callbackSecret'] ?? $decoded['secret'] ?? $decoded['Secret'] ?? null;
-$expectedSecret = 'mpsm-panel-message-v1';
-if ($providedSecret !== $expectedSecret) {
-    updatePanelCallbackDebugLog($debugLogId, 'ERROR', 'Unauthorized - invalid secret', 401, $rawBody);
-    respondError('Unauthorized', 401);
-}
+require_once dirname(__DIR__, 2) . '/cms/config.php';
+require_once dirname(__DIR__, 2) . '/cms/functions.php';
+require_once __DIR__ . '/command-center-engine.php';
+ini_set('display_errors', '0');
 
 try {
     $pdo = getDatabase();
-    ensurePanelMessageTable($pdo);
-
-    $nyTimestamp = getNYTimestamp(); // Get NY local time
-
-    $insertSql = sprintf(
-        'INSERT INTO %s (ny_received_at, customer_code, customer_description, device_serial, maintenance_alert_code, maintenance_alert_id, panel_configuration, payload, source_ip)
-         VALUES (:ny_received_at, :customer_code, :customer_description, :device_serial, :maintenance_alert_code, :maintenance_alert_id, :panel_configuration, :payload, :source_ip)',
-        DB_PREFIX . 'panel_messages'
-    );
-
-    $stmt = $pdo->prepare($insertSql);
-    $stmt->execute([
-        ':ny_received_at' => $nyTimestamp, // MISSION CRITICAL: NY local time
-        ':customer_code' => truncateField($decoded['customer']['code'] ?? $decoded['Customer_Code'] ?? null, 100),
-        ':customer_description' => truncateField($decoded['customer']['description'] ?? $decoded['Customer_Description'] ?? null, 255),
-        ':device_serial' => truncateField(extractDeviceSerial($decoded), 150),
-        ':maintenance_alert_code' => truncateField($decoded['maintenanceAlert']['code'] ?? $decoded['MaintenanceAlert_Code'] ?? null, 150),
-        ':maintenance_alert_id' => truncateField($decoded['maintenanceAlert']['id'] ?? $decoded['MaintenanceAlert_Id'] ?? null, 150),
-        ':panel_configuration' => truncateField($decoded['maintenanceAlert']['panelConfiguration'] ?? $decoded['PanelMessageConfiguration_Description'] ?? null, 255),
-        ':payload' => json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION),
-        ':source_ip' => $_SERVER['REMOTE_ADDR'] ?? null,
-    ]);
-
-    $messageId = (int)$pdo->lastInsertId();
-
-    // Process Command Center notification rules
-    // Extract device identifier (prefer asset number or system name over serial)
-    $installedProduct = $decoded['installedProduct'] ?? [];
-    $deviceIdentifier = $installedProduct['assetNumber'] ?? $installedProduct['systemName'] ?? null;
-    if (empty($deviceIdentifier)) {
-        $deviceIdentifier = extractDeviceSerial($decoded);
+    $table = DB_PREFIX . 'panel_messages';
+    $payload['mpsmReceiverDealerCode'] = $dealer;
+    $encoded = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+    $lock = 'mpsm-panel-' . substr(hash('sha256', json_encode([$dealer, $customerCode, $serial, $alertCode])), 0, 48);
+    $acquire = $pdo->prepare('SELECT GET_LOCK(?, 3)');
+    $acquire->execute([$lock]);
+    if ((int)$acquire->fetchColumn() !== 1) {
+        panelCallbackReply(503, ['success' => false, 'error' => 'Receiver busy']);
     }
-
-    processNotificationRules($pdo, $messageId, [
-        'device_serial' => truncateField(extractDeviceSerial($decoded), 150),
-        'device_identifier' => truncateField($deviceIdentifier, 150),
-        'device_model' => truncateField(($installedProduct['product']['brand'] ?? '') . ' ' . ($installedProduct['product']['model'] ?? ''), 150),
-        'maintenance_alert_code' => truncateField($decoded['maintenanceAlert']['code'] ?? $decoded['MaintenanceAlert_Code'] ?? null, 150),
-        'maintenance_alert_description' => truncateField($decoded['maintenanceAlert']['description'] ?? $decoded['MaintenanceAlert_Description'] ?? null, 500),
-        'customer_code' => truncateField($decoded['customer']['code'] ?? $decoded['Customer_Code'] ?? null, 100),
-        'customer_description' => truncateField($decoded['customer']['description'] ?? $decoded['Customer_Description'] ?? null, 255),
-        'panel_configuration' => truncateField($decoded['maintenanceAlert']['panelConfiguration'] ?? $decoded['PanelMessageConfiguration_Description'] ?? null, 255),
-    ]);
-
-    updatePanelCallbackDebugLog($debugLogId, 'SUCCESS', "Message stored with ID {$messageId} at {$nyTimestamp} ET", 200, $rawBody);
-    logPanelMessage($decoded);
-} catch (Throwable $exception) {
-    updatePanelCallbackDebugLog($debugLogId, 'ERROR', 'Database error: ' . $exception->getMessage(), 500, $rawBody);
-    respondError('Internal Server Error: ' . $exception->getMessage(), 500);
-}
-
-respondSuccess(['stored' => true]);
-
-function respondSuccess(array $data = []): void
-{
-    header('Content-Type: application/json; charset=utf-8');
-    echo json_encode(array_merge(['success' => true], $data), JSON_UNESCAPED_UNICODE);
-    exit;
-}
-
-function respondError(string $message, int $status = 400): void
-{
-    header('Content-Type: application/json; charset=utf-8');
-    http_response_code($status);
-    echo json_encode(['success' => false, 'error' => $message], JSON_UNESCAPED_UNICODE);
-    exit;
+    try {
+        $pdo->beginTransaction();
+        $duplicate = false;
+        if ($alertId !== null) {
+            $prior = $pdo->prepare("SELECT 1 FROM {$table} WHERE customer_code = ? AND device_serial = ?
+                AND maintenance_alert_id = ? AND BINARY payload = ? LIMIT 1");
+            $prior->execute([$customerCode, $serial, $alertId, $encoded]);
+            $duplicate = (bool)$prior->fetchColumn();
+        }
+        if (!$duplicate) {
+            $stmt = $pdo->prepare("INSERT INTO {$table}
+                (ny_received_at, customer_code, customer_description, device_serial, maintenance_alert_code,
+                 maintenance_alert_id, panel_configuration, payload, source_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $stmt->execute([getNYTimestamp(), $customerCode, $customerName, $serial, $alertCode,
+                $alertId, $panelConfiguration, $encoded, $_SERVER['REMOTE_ADDR'] ?? null]);
+            $messageId = (int)$pdo->lastInsertId();
+            updateAlertAggregation($pdo, $message, $messageId);
+        }
+        $pdo->commit();
+    } finally {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+        $release->execute([$lock]);
+    }
+    if (!$duplicate && $dealer === DEFAULT_DEALER_CODE) {
+        processNotificationRules($pdo, $messageId, $message, false);
+    }
+    error_log('MPS Monitor panel callback ' . ($duplicate ? 'deduplicated' : 'stored') . ' for ' . $dealer);
+    panelCallbackReply(200, ['success' => true, 'stored' => !$duplicate, 'duplicate' => $duplicate]);
+} catch (Throwable $error) {
+    error_log('MPS Monitor panel callback storage failed');
+    panelCallbackReply(500, ['success' => false, 'error' => 'Unable to store callback']);
 }
 
 /*
 CHANGELOG
 2025-11-11 Codex
-+- Shifted JSON decoding to JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE, normalized payloads via the shared sanitizer, and now log sanitized fragments when parsing still fails.
-+- Added the new payload-sanitizer helper bundle to reuse the same cleaning rules across production and debug callbacks.
+- Introduced the shared payload sanitizer for vendor messages.
+2026-12-03 Codex
+- Authenticated before touching the database, restricted submissions to the credential's dealer roster, and stripped credentials from stored payloads.
+- Committed the event and aggregate together, deduplicated exact vendor retries, and kept legacy notification rules scoped to the default dealer.
 */

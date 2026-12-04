@@ -12,6 +12,8 @@
         customerCode: body.dataset.customerCode || '',
         page: 1,
         pageRows: 100,
+        sortBy: 'daysOpen',
+        sortDirection: 'desc',
         total: 0,
         currentAlerts: [],
         alertRequest: 0,
@@ -20,6 +22,7 @@
 
     const dealerSelect = document.getElementById('ta-dealer');
     const customerSelect = document.getElementById('ta-customer');
+    const sortSelect = document.getElementById('ta-sort');
     const rowsEl = document.getElementById('ta-rows');
     const summaryEl = document.getElementById('ta-summary');
     const pageLabelEl = document.getElementById('ta-page-label');
@@ -27,30 +30,12 @@
     const nextBtn = document.getElementById('ta-next');
     const signInNotice = document.getElementById('ta-sign-in');
     const refreshBtn = document.getElementById('ta-refresh');
-    const themeToggle = document.getElementById('ta-theme-toggle');
-    const pageTheme = document.documentElement.dataset;
+    const searchBtn = document.getElementById('ta-search');
     const ageQueue = new Map();
     const ageCache = new Map();
     let ageObserver;
     let ageRequests = 0;
     let detailRow;
-
-    function updateThemeToggle() {
-        const isLight = pageTheme.tonerTheme === 'light';
-        themeToggle.querySelector('i').className = isLight ? 'fas fa-moon' : 'fas fa-sun';
-        themeToggle.querySelector('span').textContent = isLight ? 'Dark mode' : 'Light mode';
-    }
-
-    if (themeToggle) {
-        themeToggle.addEventListener('click', () => {
-            pageTheme.tonerTheme = pageTheme.tonerTheme === 'light' ? 'dark' : 'light';
-            updateThemeToggle();
-            try {
-                localStorage.setItem('mpsm.tonerAlerts.theme', pageTheme.tonerTheme);
-            } catch {}
-        });
-        updateThemeToggle();
-    }
 
     function clearResults() {
         ageObserver?.disconnect();
@@ -74,7 +59,9 @@
                 rowsEl.textContent = '';
                 dealerSelect.disabled = true;
                 customerSelect.disabled = true;
+                sortSelect.disabled = true;
                 refreshBtn.disabled = true;
+                searchBtn.disabled = true;
                 rowsEl.closest('.ta-table-wrap').hidden = true;
                 pageLabelEl.closest('.ta-pagination').hidden = true;
                 if (deviceDialog.open) deviceDialog.close();
@@ -160,68 +147,78 @@
         return Date.now() - timestamp >= dayInMilliseconds ? `Stale · ${date}` : date;
     }
 
-    function renderAge(dates = []) {
+    function renderReadingFreshness(value) {
+        const timestamp = dateTimestamp(value);
+        if (!Number.isFinite(timestamp)) {
+            return '<span class="ta-reading-freshness">Reading time unavailable</span>';
+        }
+
+        const elapsed = Math.max(0, Date.now() - timestamp);
+        const minutes = Math.floor(elapsed / 60000);
+        const hours = Math.floor(elapsed / 3600000);
+        const days = Math.floor(elapsed / dayInMilliseconds);
+        const label = minutes < 1 ? 'Updated just now'
+            : hours < 1 ? `Updated ${minutes}m ago`
+                : days < 1 ? `Updated ${hours}h ago`
+                    : `Updated ${days}d ago`;
+        const staleClass = elapsed >= dayInMilliseconds ? ' stale' : '';
+        const exact = readingFormat.format(timestamp);
+        return `<time class="ta-reading-freshness${staleClass}"
+                      datetime="${new Date(timestamp).toISOString()}"
+                      title="${escapeHtml(exact)}"
+                      data-exact="${escapeHtml(exact)}"
+                      tabindex="0"
+                      aria-label="${escapeHtml(`${label}; ${exact}`)}">${escapeHtml(label)}</time>`;
+    }
+
+    function renderAge(dates = [], source = 'verified') {
         const now = Date.now();
         const timestamps = dates.map(dateTimestamp).filter(value => Number.isFinite(value) && value <= now);
         if (!timestamps.length) return '<span class="ta-toner-part-meta">Unknown</span>';
         const timestamp = Math.min(...timestamps);
         const days = Math.floor((now - timestamp) / dayInMilliseconds);
-        const label = timestamps.length > 1 ? 'Oldest verified opening' : 'Verified opening';
+        const labels = source === 'supply'
+            ? ['Supply alert opening', 'Oldest supply alert opening']
+            : ['Verified opening', 'Oldest verified opening'];
+        const label = timestamps.length > 1 ? labels[1] : labels[0];
         return `<time datetime="${new Date(timestamp).toISOString()}">${days} d</time>
                 <div class="ta-toner-part-meta">${label}</div>`;
     }
 
-    function renderHistoryAge(alert, lowRuns) {
-        const now = Date.now();
-        const observed = (alert.TonerAlerts ?? [alert]).flatMap(cartridge => {
-            const run = lowRuns[cartridge.TonerColor];
-            if (!run) return [];
-            const first = dateTimestamp(run.firstLowAt);
-            const last = dateTimestamp(run.lastLowAt);
-            const above = dateTimestamp(run.aboveBeforeAt);
-            const listedReading = dateTimestamp(cartridge.TonerReadingDate);
-            if (!Number.isFinite(first) || !Number.isFinite(last) || first > last || last > now
-                || listedReading - last > 3 * dayInMilliseconds) return [];
-            const stale = now - last >= dayInMilliseconds;
-            const asOf = stale ? last : now;
-            const lower = Math.floor((asOf - first) / dayInMilliseconds);
-            const upper = Number.isFinite(above) && above < first
-                ? Math.floor((asOf - above) / dayInMilliseconds) : null;
-            return [{ lower, upper, stale }];
-        });
-        observed.sort((a, b) => b.lower - a.lower);
-        const age = observed[0];
-        if (!age) return renderAge();
-        const { lower, upper, stale } = age;
-        let days = lower === 0 ? 'Low recorded' : `≥ ${lower} d`;
-        if (upper !== null) {
-            days = lower === upper ? `~ ${lower} d` : `${lower}–${upper} d`;
-        }
-        const source = stale ? 'Estimate at last reading' : 'History estimate';
-        return `<span>${days}</span><div class="ta-toner-part-meta">${source}</div>`;
+    function supplyOpeningDates(alert) {
+        return (alert.TonerAlerts ?? [alert]).map(cartridge => cartridge.SupplyRecordOpenedDate);
     }
 
-    async function loadHistoryAge(row, alert, dealerCode) {
+    async function loadAlertAge(row, alert, dealerCode) {
         const ageCell = row.querySelector('.ta-alert-age');
         if (ageCell.dataset.verified) return;
-        const params = new URLSearchParams({ deviceId: alert.DeviceId, dealerCode, range: '90', summary: '1' });
+        const params = new URLSearchParams({ deviceId: alert.DeviceId, dealerCode, ageOnly: '1' });
         const key = params.toString();
-        ageCell.textContent = 'Checking history…';
-        let markup = renderAge();
+        ageCell.textContent = 'Checking active alerts…';
+        const fallbackDates = supplyOpeningDates(alert);
+        let markup = renderAge(fallbackDates, 'supply');
+        let verified = false;
         try {
             let cached = ageCache.get(key);
             if (!cached || cached.expires <= Date.now()) {
-                const data = await fetchTonerJson('api/get-toner-history.php?' + key, { timeoutMs: 22000 });
-                cached = { runs: data.lowRuns ?? {}, expires: Date.now() + 5 * 60 * 1000 };
+                const data = await fetchTonerJson('api/get-device-detail.php?' + key, { timeoutMs: 22000 });
+                cached = {
+                    dates: Object.values(data.tonerAlertOpenedDates ?? {}),
+                    expires: Date.now() + 5 * 60 * 1000,
+                };
                 if (ageCache.size >= 200) ageCache.delete(ageCache.keys().next().value);
                 ageCache.set(key, cached);
             }
-            markup = renderHistoryAge(alert, cached.runs);
+            verified = cached.dates.some(date => Number.isFinite(dateTimestamp(date)));
+            if (verified) markup = renderAge(cached.dates);
         } catch {
-            markup = '<span class="ta-toner-part-meta">History unavailable</span>';
+            if (!fallbackDates.some(date => Number.isFinite(dateTimestamp(date)))) {
+                markup = '<span class="ta-toner-part-meta">Opening unavailable</span>';
+            }
         }
         if (!row.isConnected || ageCell.dataset.verified) return;
         ageCell.innerHTML = markup;
+        if (verified) ageCell.dataset.verified = '1';
         if (detailRow === row && deviceDialog.open) {
             const detailAge = modalBody.querySelector('.ta-modal-age');
             if (detailAge) detailAge.innerHTML = markup;
@@ -235,7 +232,7 @@
             if (!row.isConnected || state.sessionExpired) continue;
             ageObserver?.unobserve(row);
             ageRequests++;
-            loadHistoryAge(row, alert, dealerCode).finally(() => {
+            loadAlertAge(row, alert, dealerCode).finally(() => {
                 ageRequests--;
                 drainAgeQueue();
             });
@@ -259,9 +256,7 @@
         });
         rowsEl.querySelectorAll('tr[data-row-index]').forEach((row, index) => {
             const alert = alerts[index];
-            const hasChartColor = (alert.TonerAlerts ?? [alert]).some(cartridge =>
-                ['black', 'cyan', 'magenta', 'yellow'].includes(cartridge.TonerColor));
-            if (alert.DeviceId && hasChartColor) ageObserver.observe(row);
+            if (alert.DeviceId && !row.querySelector('.ta-alert-age').dataset.verified) ageObserver.observe(row);
         });
     }
 
@@ -280,13 +275,21 @@
         const color = alert.TonerColor
             ? alert.TonerColor.charAt(0).toUpperCase() + alert.TonerColor.slice(1)
             : 'Unknown color';
+        const meterColor = ['black', 'cyan', 'magenta', 'yellow'].find(candidate =>
+            String(alert.TonerColor || '').toLowerCase().startsWith(candidate)) || 'other';
+        const meter = validLevel ? `
+            <div class="ta-cartridge-meter ${meterColor}" role="meter"
+                 aria-label="${escapeHtml(`${color} toner ${pct}%`)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+                <span style="width:${pct}%"></span>
+            </div>` : '';
         return `
             <div class="ta-cartridge">
                 <div class="ta-severity">
                     <span class="ta-badge ${sev.cls}">${sev.label}</span>
                     <span>${escapeHtml(color)} ${validLevel ? `${pct}%` : '· level unavailable'}</span>
                 </div>
-                <div class="ta-toner-part-meta">${escapeHtml(readingStatus(alert.TonerReadingDate))}</div>
+                ${meter}
+                <div class="ta-toner-part-meta">${renderReadingFreshness(alert.TonerReadingDate)}</div>
             </div>
         `;
     }
@@ -306,7 +309,17 @@
                 TonerColor: a.TonerColor,
                 Percentage: a.ActualResidualPercentage ?? a.InitialResidualPercentage,
                 TonerReadingDate: a.TonerReadingDate,
+                AlertOpenedDate: a.AlertOpenedDate,
+                SupplyRecordOpenedDate: a.SupplyRecordOpenedDate,
             }];
+            const openingDates = cartridges.map(cartridge => cartridge.AlertOpenedDate);
+            const fallbackDates = cartridges.map(cartridge => cartridge.SupplyRecordOpenedDate);
+            const hasVerifiedOpening = openingDates.some(date => {
+                const timestamp = dateTimestamp(date);
+                return Number.isFinite(timestamp) && timestamp <= Date.now();
+            });
+            const displayedDates = hasVerifiedOpening ? openingDates : fallbackDates;
+            const displayedSource = hasVerifiedOpening ? 'verified' : 'supply';
 
             return `
                 <tr role="row" data-row-index="${i}">
@@ -326,7 +339,7 @@
                         <span class="ta-mobile-label" aria-hidden="true">Location</span>${escapeHtml(a.TonerLocation || 'Location unavailable')}
                     </td>
                     <td role="cell">
-                        <span class="ta-mobile-label" aria-hidden="true">Days Open</span><div class="ta-alert-age">${renderAge()}</div>
+                        <span class="ta-mobile-label" aria-hidden="true">Days Open</span><div class="ta-alert-age"${hasVerifiedOpening ? ' data-verified="1"' : ''}>${renderAge(displayedDates, displayedSource)}</div>
                     </td>
                 </tr>
             `;
@@ -394,15 +407,23 @@
         `;
     }
 
-    function toneBar(label, pct, partOptions = []) {
+    function toneBar(label, pct, tonerColor, partOptions = []) {
         if (pct === null || pct === undefined) return '';
-        const cls = levelClass(pct);
+        const level = Number(pct);
+        if (!Number.isFinite(level)) return '';
+        const displayLevel = Math.max(0, Math.min(100, level));
+        const severityClass = levelClass(displayLevel);
+        const colorClass = ['black', 'cyan', 'magenta', 'yellow', 'white'].includes(tonerColor)
+            ? `toner-${tonerColor}` : 'toner-other';
         return `
             <div class="ta-toner-item">
                 <div class="ta-toner-label">${escapeHtml(label)}</div>
                 <div class="ta-level">
-                    <div class="ta-level-bar"><div class="ta-level-fill ${cls}" style="width:${pct}%"></div></div>
-                    <span class="ta-level-pct">${pct}%</span>
+                    <div class="ta-level-bar" role="meter" aria-label="${escapeHtml(`${label} ${displayLevel}%`)}"
+                         aria-valuemin="0" aria-valuemax="100" aria-valuenow="${displayLevel}">
+                        <div class="ta-level-fill ${colorClass}" style="width:${displayLevel}%"></div>
+                    </div>
+                    <span class="ta-level-pct ${severityClass}">${displayLevel}%</span>
                 </div>
                 ${renderTonerParts(partOptions)}
             </div>
@@ -426,15 +447,57 @@
         `;
     }
 
-    async function openDeviceDrilldown(alert, row) {
-        detailRow = row;
+    function formatAlertHistoryDate(value) {
+        const timestamp = dateTimestamp(value);
+        return Number.isFinite(timestamp) ? readingFormat.format(timestamp) : 'Date unavailable';
+    }
+
+    function renderAlertHistory(alerts) {
+        if (!alerts.length) return '<div class="ta-empty">No closed non-toner alerts found.</div>';
+        return alerts.map(alert => {
+            const opened = dateTimestamp(alert.Opened);
+            const closed = dateTimestamp(alert.Closed);
+            const days = Number.isFinite(opened) && Number.isFinite(closed)
+                ? Math.max(0, Math.floor((closed - opened) / dayInMilliseconds))
+                : null;
+            return `<div class="ta-alert-history-row">
+                <div><span class="ta-badge ok">${escapeHtml(alert.Code || '-')}</span> ${escapeHtml(alert.Description || 'Device alert')}</div>
+                <div class="ta-toner-part-meta">${escapeHtml(formatAlertHistoryDate(alert.Opened))} → ${escapeHtml(formatAlertHistoryDate(alert.Closed))}${days === null ? '' : ` · ${days} d`}</div>
+            </div>`;
+        }).join('');
+    }
+
+    function connectAlertHistory(section, deviceParams) {
+        let loading = false;
+        let loaded = false;
+        section.addEventListener('toggle', async () => {
+            if (!section.open || loading || loaded) return;
+            loading = true;
+            const body = section.querySelector('.ta-history-body');
+            body.innerHTML = '<div class="ta-loading">Loading alert history...</div>';
+            try {
+                const params = new URLSearchParams({ ...deviceParams, historyOnly: '1' });
+                const data = await fetchTonerJson('api/get-device-detail.php?' + params.toString(), { timeoutMs: 22000 });
+                body.innerHTML = renderAlertHistory(data.alerts || []);
+                section.querySelector('summary').textContent = `Alert History (${data.total || 0})`;
+                loaded = true;
+            } catch (error) {
+                if (!state.sessionExpired) body.innerHTML = `<div class="ta-empty">Alert history could not load: ${escapeHtml(error.message)}</div>`;
+            } finally {
+                loading = false;
+            }
+        });
+    }
+
+    async function openDeviceDrilldown(alert, row = null) {
+        detailRow = row || undefined;
         const device = deviceLabel(alert.ProductBrand, alert.ProductModel, 'Device');
         modalBody.innerHTML = `
             <h2 id="ta-modal-title"><i class="fas fa-print" aria-hidden="true"></i> ${escapeHtml(device)}</h2>
             <div class="ta-modal-sub">${escapeHtml(alert.SerialNumber || '')} &middot; ${escapeHtml(alert.CustomerDescription || alert.CustomerCode || '')}</div>
             <div id="ta-modal-detail"><div class="ta-loading">Loading live device data...</div></div>
         `;
-        deviceDialog.showModal();
+        if (!deviceDialog.open) deviceDialog.showModal();
         const detail = document.getElementById('ta-modal-detail');
 
         if (!alert.DeviceId) {
@@ -455,16 +518,19 @@
             const online = !!d.IsOnline;
             const partsByColor = data.tonerPartNumbers?.colors || data.tonerPartNumbers || {};
             const openedByColor = data.tonerAlertOpenedDates || {};
-            const openingDates = (alert.TonerAlerts ?? [alert]).map(cartridge => openedByColor[cartridge.TonerColor]);
-            const ageCell = row.querySelector('.ta-alert-age');
+            const openingDates = Object.values(openedByColor);
+            const ageCell = row?.querySelector('.ta-alert-age');
+            let ageMarkup = ageCell?.innerHTML || renderAge([]);
             if (openingDates.some(date => {
                 const time = dateTimestamp(date);
                 return Number.isFinite(time) && time <= Date.now();
             })) {
-                ageCell.dataset.verified = '1';
-                ageCell.innerHTML = renderAge(openingDates);
+                ageMarkup = renderAge(openingDates);
+                if (ageCell) {
+                    ageCell.dataset.verified = '1';
+                    ageCell.innerHTML = ageMarkup;
+                }
             }
-            const ageMarkup = ageCell.innerHTML;
             detail.innerHTML = `
                 <div class="ta-detail-grid">
                     <div class="ta-detail-item">
@@ -481,26 +547,103 @@
                     <div class="ta-detail-item"><div class="ta-detail-label">Note</div><div class="ta-detail-value">${escapeHtml(d.Note || '-')}</div></div>
                 </div>
                 <div class="ta-toner-grid">
-                    ${toneBar('Black Toner', d.BlackToner, tonerPartsFor(partsByColor, 'Black'))}
-                    ${toneBar('Cyan Toner', d.CyanToner, tonerPartsFor(partsByColor, 'Cyan'))}
-                    ${toneBar('Magenta Toner', d.MagentaToner, tonerPartsFor(partsByColor, 'Magenta'))}
-                    ${toneBar('Yellow Toner', d.YellowToner, tonerPartsFor(partsByColor, 'Yellow'))}
-                    ${toneBar('White Toner', d.WhiteToner, tonerPartsFor(partsByColor, 'White'))}
+                    ${toneBar('Black Toner', d.BlackToner, 'black', tonerPartsFor(partsByColor, 'Black'))}
+                    ${toneBar('Cyan Toner', d.CyanToner, 'cyan', tonerPartsFor(partsByColor, 'Cyan'))}
+                    ${toneBar('Magenta Toner', d.MagentaToner, 'magenta', tonerPartsFor(partsByColor, 'Magenta'))}
+                    ${toneBar('Yellow Toner', d.YellowToner, 'yellow', tonerPartsFor(partsByColor, 'Yellow'))}
+                    ${toneBar('White Toner', d.WhiteToner, 'white', tonerPartsFor(partsByColor, 'White'))}
                 </div>
-                <details class="ta-history">
+                <details class="ta-history ta-toner-history">
                     <summary>Toner History</summary>
                     <div class="ta-history-body"></div>
                 </details>
                 ${renderMaintenanceAlerts(d.MaintenanceAlerts)}
+                <details class="ta-history ta-alert-history">
+                    <summary>Alert History</summary>
+                    <div class="ta-history-body"><div class="ta-history-status">Open to load closed non-toner alerts.</div></div>
+                </details>
             `;
-            connectTonerHistory(detail.querySelector('.ta-history'), {
+            const historyParams = {
                 deviceId: params.get('deviceId'),
                 dealerCode: params.get('dealerCode'),
-            });
+            };
+            connectTonerHistory(detail.querySelector('.ta-toner-history'), historyParams);
+            connectAlertHistory(detail.querySelector('.ta-alert-history'), historyParams);
         } catch (error) {
             if (state.sessionExpired) return;
             detail.innerHTML = `<div class="ta-empty">Failed to load device: ${escapeHtml(error.message)}</div>`;
         }
+    }
+
+    function searchDeviceAlert(device) {
+        const product = device.Product || {};
+        return {
+            DeviceId: device.Id || device.IdInstalledProduct || device.DeviceId || '',
+            SerialNumber: device.SerialNumber || device.DeviceSerialNumber || '',
+            ProductBrand: device.ProductBrand || device.Brand || product.Brand || '',
+            ProductModel: device.ProductModel || device.Model || product.Model || '',
+            CustomerCode: device.CustomerCode || '',
+            CustomerDescription: device.CustomerDescription || '',
+        };
+    }
+
+    function openDeviceSearch() {
+        let matches = [];
+        let request = 0;
+        modalBody.innerHTML = `
+            <h2 id="ta-modal-title"><i class="fas fa-search" aria-hidden="true"></i> Find a device</h2>
+            <div class="ta-modal-sub">Search the selected dealership by serial number.</div>
+            <form class="ta-search-form">
+                <input type="search" minlength="2" maxlength="150" placeholder="Serial number" aria-label="Device serial number" required>
+                <button type="submit">Search</button>
+            </form>
+            <div class="ta-search-results" aria-live="polite">Enter at least two characters.</div>`;
+        if (!deviceDialog.open) deviceDialog.showModal();
+        const form = modalBody.querySelector('.ta-search-form');
+        const input = form.querySelector('input');
+        const results = modalBody.querySelector('.ta-search-results');
+        let timer;
+
+        async function search() {
+            const query = input.value.trim();
+            if (query.length < 2) {
+                results.textContent = 'Enter at least two characters.';
+                return;
+            }
+            const current = ++request;
+            results.innerHTML = '<div class="ta-loading">Searching devices...</div>';
+            const params = new URLSearchParams({ query, dealerCode: state.dealerCode });
+            if (state.dealerId) params.set('dealerId', state.dealerId);
+            try {
+                const data = await fetchTonerJson('api/search-devices.php?' + params.toString());
+                if (current !== request || !deviceDialog.open) return;
+                matches = data.devices || [];
+                results.innerHTML = matches.length ? matches.map((device, index) => {
+                    const alert = searchDeviceAlert(device);
+                    const model = deviceLabel(alert.ProductBrand, alert.ProductModel, 'Unknown model');
+                    const equipment = device.AssetNumber || device.EquipmentId || device.ExternalIdentifier || 'No equipment ID';
+                    const customer = alert.CustomerDescription || alert.CustomerCode || 'Unknown customer';
+                    const location = device.Department || device.OfficeDescription || device.Note || '';
+                    return `<button type="button" class="ta-search-result" data-index="${index}">
+                        <strong>${escapeHtml(alert.SerialNumber || 'Serial unavailable')}</strong>
+                        <span>${escapeHtml(`${equipment} · ${model}`)}</span>
+                        <span>${escapeHtml(customer + (location ? ` · ${location}` : ''))}</span>
+                    </button>`;
+                }).join('') : '<div class="ta-empty">No matching devices found.</div>';
+            } catch (error) {
+                if (current === request && !state.sessionExpired) {
+                    results.innerHTML = `<div class="ta-empty">Search failed: ${escapeHtml(error.message)}</div>`;
+                }
+            }
+        }
+
+        form.addEventListener('submit', event => { event.preventDefault(); clearTimeout(timer); search(); });
+        input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 300); });
+        results.addEventListener('click', event => {
+            const result = event.target.closest('[data-index]');
+            if (result) openDeviceDrilldown(searchDeviceAlert(matches[Number(result.dataset.index)]));
+        });
+        input.focus();
     }
 
     document.getElementById('ta-modal-close').addEventListener('click', () => deviceDialog.close());
@@ -519,6 +662,12 @@
     });
 
     rowsEl.addEventListener('click', (e) => {
+        const freshness = e.target.closest('.ta-reading-freshness');
+        if (freshness) {
+            e.stopPropagation();
+            freshness.focus();
+            return;
+        }
         const tr = e.target.closest('tr[data-row-index]');
         if (!tr) return;
         const alert = state.currentAlerts[Number(tr.dataset.rowIndex)];
@@ -542,6 +691,8 @@
             groupByDevice: '1',
             sortColumn: 'InitialDate',
             sortOrder: 'Asc',
+            deviceSort: state.sortBy,
+            deviceSortOrder: state.sortDirection,
             pageNumber: state.page,
             pageRows: state.pageRows,
         });
@@ -571,39 +722,44 @@
         }
     }
 
-    function saveDealerCustomerPreference() {
-        const opt = dealerSelect.selectedOptions[0];
+    function saveTonerPreference(preferences) {
         return fetchTonerJson('api/save-preferences.php', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                dealerCode: state.dealerCode,
-                dealerId: state.dealerId,
-                customerCode: state.customerCode,
-                customerName: opt ? (customerSelect.selectedOptions[0]?.textContent || '') : '',
-            }),
-        }).catch(() => {});
+            body: JSON.stringify(preferences),
+        });
     }
 
     dealerSelect.addEventListener('change', async () => {
-        state.dealerCode = dealerSelect.value;
-        state.dealerId = dealerSelect.selectedOptions[0]?.dataset.dealerId || '';
-        state.customerCode = '';
-        state.page = 1;
-        await saveDealerCustomerPreference();
-        if (state.sessionExpired) return;
-        await loadCustomers();
-        await loadAlerts();
+        dealerSelect.disabled = true;
+        try {
+            await saveTonerPreference({ dealerCode: dealerSelect.value });
+            window.refreshDealerPages?.();
+            window.location.reload();
+        } catch (error) {
+            dealerSelect.value = state.dealerCode;
+            dealerSelect.disabled = false;
+            if (!state.sessionExpired) showToast(error.message, 'error');
+        }
     });
 
     customerSelect.addEventListener('change', async () => {
         state.customerCode = customerSelect.value;
         state.page = 1;
-        await saveDealerCustomerPreference();
+        await saveTonerPreference({
+            customerCode: state.customerCode,
+            customerName: state.customerCode ? customerSelect.selectedOptions[0]?.textContent || '' : '',
+        }).catch(error => showToast(error.message, 'error'));
         await loadAlerts();
     });
 
     refreshBtn.addEventListener('click', loadAlerts);
+    searchBtn.addEventListener('click', openDeviceSearch);
+    sortSelect.addEventListener('change', () => {
+        [state.sortBy, state.sortDirection] = sortSelect.value.split(':');
+        state.page = 1;
+        loadAlerts();
+    });
     prevBtn.addEventListener('click', () => { if (state.page > 1) { state.page--; loadAlerts(); } });
     nextBtn.addEventListener('click', () => { state.page++; loadAlerts(); });
 
@@ -634,4 +790,20 @@ CHANGELOG
 - Load the toner history chart when its drill-down section is expanded.
 - Remember the Toner Alerts theme across visits and mobile or desktop layout changes.
 - Estimate Days Open for visible rows from observed toner history and retain verified openings when available.
+2026-11-29 Codex
+- Replace 90-day toner-level age estimates with live active-maintenance opening dates.
+- Display the oldest verified opening when a device has multiple active toner alerts.
+- Fall back to the oldest current supply record opening when maintenance events omit a usable date.
+2026-11-30 Codex
+- Add toner-colored cartridge level bars and concise relative reading freshness labels.
+- Keep drilldown bars tied to toner color while using percentage text for severity.
+- Add whole-result sort selection and dealer-scoped serial search using the existing device dialog.
+- Allow live device drilldown without an originating toner-alert card.
+- Send the selected dealer ID required for device searches under saved dealer profiles.
+- Search the whole selected dealership by the API's dedicated serial-number filter.
+- Add an on-demand closed alert history beneath current alerts without duplicating toner-level events.
+- Refresh the asset version after the live static files were synchronized.
+2026-12-02 Codex
+- Removed the Toner-only localStorage theme controller in favor of the shared account-backed page shell.
+- Reloaded the selected dealer and its customer list after a successful dealer switch.
 */

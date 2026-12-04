@@ -9,8 +9,21 @@ require '../functions.php';
 requireAuth();
 
 $deviceId = isset($_GET['deviceId']) ? trim((string) $_GET['deviceId']) : '';
-$dealerId = isset($_GET['dealerId']) && $_GET['dealerId'] !== '' ? trim((string) $_GET['dealerId']) : DEFAULT_DEALER_ID;
-$customerCode = isset($_GET['customerCode']) && $_GET['customerCode'] !== '' ? trim((string) $_GET['customerCode']) : DEFAULT_CUSTOMER_CODE;
+$dealer = getSelectedDealer((int)$_SESSION['user_id']);
+$preferences = getUserPreferences((int)$_SESSION['user_id']);
+$dealerId = $dealer['dealerId'];
+$customerCode = isset($_GET['customerCode']) && $_GET['customerCode'] !== ''
+    ? trim((string) $_GET['customerCode'])
+    : trim((string)($preferences['customerCode'] ?? ''));
+try {
+    if ($customerCode !== '') {
+        requireSelectedDealerCustomer($customerCode);
+    }
+} catch (InvalidArgumentException $error) {
+    jsonError($error->getMessage(), 403);
+} catch (Throwable $error) {
+    jsonError('Selected dealer customer scope unavailable.', 502);
+}
 
 if ($deviceId === '') {
     jsonError('Device ID is required', 400);
@@ -25,37 +38,7 @@ if ($deviceId === '') {
  */
 function callBackendAction(string $action, array $params = []): array
 {
-    $payload = json_encode([
-        'action' => $action,
-        'params' => $params
-    ]);
-
-    $context = stream_context_create([
-        'http' => [
-            'method' => 'POST',
-            'header' => 'Content-Type: application/json',
-            'content' => $payload,
-            'timeout' => 30
-        ]
-    ]);
-
-    $response = file_get_contents('https://mpsm.resolutionsbydesign.us/mps-api/query', false, $context);
-
-    if ($response === false) {
-        throw new Exception("Backend request failed for {$action}");
-    }
-
-    $decoded = json_decode($response, true);
-    if (!is_array($decoded)) {
-        throw new Exception("Invalid response for {$action}");
-    }
-
-    if (isset($decoded['success']) && !$decoded['success']) {
-        $message = isset($decoded['error']) ? (string) $decoded['error'] : 'Unknown error';
-        throw new Exception($message);
-    }
-
-    return $decoded;
+    return queryMpsApi($action, $params, (int)$_SESSION['user_id']);
 }
 
 $actions = [
@@ -94,3 +77,9 @@ jsonSuccess([
     'customerCode' => $customerCode,
     'results' => $results
 ]);
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Routed device drilldown requests through the selected dealer's authorized credential profile.
+*/

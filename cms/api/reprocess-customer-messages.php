@@ -31,6 +31,7 @@ if (!$customerCode) {
 $pdo = getDatabase();
 
 try {
+    requireSelectedDealerCustomer((string)$customerCode);
     $result = [
         'customer_code' => $customerCode,
         'dry_run' => $dryRun,
@@ -68,7 +69,8 @@ try {
 
     // Count notifications before
     $notifTable = DB_PREFIX . 'dashboard_notifications';
-    $stmt = $pdo->query("SELECT COUNT(*) FROM {$notifTable} WHERE status = 'active'");
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM {$notifTable} WHERE status = 'active' AND customer_code = :customer");
+    $stmt->execute([':customer' => $customerCode]);
     $beforeCount = (int)$stmt->fetchColumn();
 
     $processed = 0;
@@ -95,7 +97,8 @@ try {
     }
 
     // Count notifications after
-    $stmt = $pdo->query("SELECT COUNT(*) FROM {$notifTable} WHERE status = 'active'");
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM {$notifTable} WHERE status = 'active' AND customer_code = :customer");
+    $stmt->execute([':customer' => $customerCode]);
     $afterCount = (int)$stmt->fetchColumn();
 
     // Get notifications created for this customer
@@ -132,3 +135,9 @@ try {
         'error' => $e->getMessage()
     ], JSON_PRETTY_PRINT);
 }
+
+/*
+CHANGELOG
+2026-12-02 Codex
+- Scoped historical message reprocessing and its counts to an authorized customer.
+*/

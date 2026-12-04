@@ -7,14 +7,9 @@
 require '../config.php';
 require '../functions.php';
 
-// Auth bypass: Allow secret parameter for programmatic access
-$bypassSecret = 'DEALER_API_2025';
-$providedSecret = $_GET['secret'] ?? $_POST['secret'] ?? '';
-$authBypassed = ($providedSecret === $bypassSecret);
-
-if (!$authBypassed) {
-    requireAuth();
-}
+requireAuth();
+session_write_close();
+define('MPSM_REPORT_DEADLINE', microtime(true) + 12);
 
 $forceRefresh = isset($_GET['force']) && $_GET['force'] === '1';
 
@@ -23,7 +18,7 @@ try {
     $cacheTTL = 1800; // 30 minutes
 
     $pdo = getDatabase();
-    $cachedDeviceCount = getCachedDeviceCount($pdo);
+    $cachedDeviceCount = selectedDealerOwnsDatabaseCache($pdo) ? getCachedDeviceCount($pdo) : 0;
 
     // Try cache first unless force refresh
     $cachedPayload = null;
@@ -80,12 +75,7 @@ try {
 
 } catch (Exception $e) {
     error_log("Dealer Summary Hybrid Error: " . $e->getMessage());
-    jsonError("Failed to generate dealer summary: " . $e->getMessage());
-}
-
-function buildHybridSummary() {
-    // Deprecated: retained for backward compatibility. Main flow computes summary directly.
-    return buildLiveMetrics();
+    jsonError("Failed to generate dealer summary: " . $e->getMessage(), $e->getCode() === 503 ? 503 : 500);
 }
 
 function buildLiveMetrics() {
@@ -94,16 +84,10 @@ function buildLiveMetrics() {
 
     try {
         // Get dealer code
-        $dealerCode = DEFAULT_DEALER_CODE;
+        $dealerCode = getSelectedDealer()['dealerCode'];
 
         // Fetch customers with required pagination params
-        $customers = callMPSQuery('Customer/GetCustomers', [
-            'DealerCode' => $dealerCode,
-            'FilterDealerCodes' => [$dealerCode],
-            'PageNumber' => 1,
-            'PageRows' => 1000,
-            'SortColumn' => 'Code'
-        ]);
+        $customers = getSelectedDealerCustomers();
 
         if ($customers && is_array($customers)) {
             $metrics['totalCustomers'] = count($customers);
@@ -124,10 +108,10 @@ function buildLiveMetrics() {
                 if (!$customerCode) continue;
 
                 // Get customer dashboard
-                $dashboard = callMPSQuery('CustomerDashboard/Get', [
+                $dashboard = queryMpsApi('CustomerDashboard/Get', [
                     'Code' => $customerCode,
                     'DealerCode' => $dealerCode
-                ]);
+                ])['data'] ?? [];
                 if ($dashboard && is_array($dashboard)) {
                     $totalDevices += (int)($dashboard['TotalManagedDevices'] ?? 0);
                     $totalConnectors += (int)($dashboard['TotalConnectors'] ?? 0);
@@ -183,13 +167,15 @@ function buildLiveMetrics() {
             $ipCounts = [];
 
             do {
-                $pageDevices = callMPSQuery('Device/List', [
+                $pageDevices = extractDevicesFromResponse(queryMpsApi('Device/List', [
                     'DealerCode' => $dealerCode,
                     'FilterDealerCodes' => [$dealerCode],
+                    'FilterDealerId' => getSelectedDealer()['dealerId'],
                     'PageNumber' => $pageNumber,
                     'PageRows' => $pageRows,
-                    'SortColumn' => 'SerialNumber'
-                ]);
+                    'SortColumn' => 'SerialNumber',
+                    'SortOrder' => 'Asc'
+                ]));
 
                 if (!$pageDevices || !is_array($pageDevices) || count($pageDevices) === 0) {
                     break;  // No more devices
@@ -198,7 +184,7 @@ function buildLiveMetrics() {
                 $allDevices = array_merge($allDevices, $pageDevices);
                 $pageNumber++;
 
-            } while ($pageNumber <= $maxPages);
+            } while (count($pageDevices) >= $pageRows && $pageNumber <= $maxPages);
 
             if ($allDevices && is_array($allDevices)) {
                 $ages = ['under1yr' => 0, 'age1to3yr' => 0, 'age3to5yr' => 0, 'over5yr' => 0, 'unknown' => 0];
@@ -268,7 +254,7 @@ function buildLiveMetrics() {
 
     } catch (Exception $e) {
         error_log('Live metrics error: ' . $e->getMessage());
-        $metrics['_error'] = 'Failed to fetch live data: ' . $e->getMessage();
+        throw $e;
     }
 
     return $metrics;
@@ -321,12 +307,17 @@ function buildCachedMetrics($pdo) {
     // Panel messages
     if (checkTableExists($pdo, 'mpsm_panel_messages')) {
         try {
-            $panelStats = $pdo->query("
+            $panelParams = [];
+            $panelScope = selectedDealerCustomerCondition('customer_code', $panelParams);
+            $panelStmt = $pdo->prepare("
                 SELECT
                     COUNT(CASE WHEN received_at >= NOW() - INTERVAL 24 HOUR THEN 1 END) as last_24h,
                     COUNT(CASE WHEN received_at >= NOW() - INTERVAL 7 DAY THEN 1 END) as last_7d
                 FROM mpsm_panel_messages
-            ")->fetch(PDO::FETCH_ASSOC);
+                WHERE {$panelScope}
+            ");
+            $panelStmt->execute($panelParams);
+            $panelStats = $panelStmt->fetch(PDO::FETCH_ASSOC);
 
             $metrics['panelMessagesLast24h'] = (int)($panelStats['last_24h'] ?? 0);
             $metrics['panelMessagesLast7d'] = (int)($panelStats['last_7d'] ?? 0);
@@ -430,4 +421,6 @@ CHANGELOG
 2025-12-03 Codex
 - Enforced cache-first summaries when cache tables are populated and bypass stale live snapshots; re-cache fresh data on every rebuild.
 - Fixed live pagination (100-per-page vendor limit), duplicate IP counting, and clamped device status totals to prevent negative online values and truncated device totals.
+2026-12-02 Codex
+- Limited SQL summary metrics and the automatically dealer-namespaced response cache to the selected dealer.
 */
